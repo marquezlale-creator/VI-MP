@@ -1072,9 +1072,12 @@ uint64_t g_nextPose = 0;  // when our next pose goes: every g_poseMs on average,
 // The server may set both with replicated convars (setr in its server.cfg), so its players need not touch vimp.ini:
 //   vimp_pose_hz  10..30 : how often we send our pose (default 20, 50 ms). 30: 33 ms, the copies 17 ms fresher.
 //   vimp_delay_ms 30..400: the least interpolation delay (delay_ms), in place of vimp.ini's while on that server.
+//   vimp_catchup_rate 0.5..5: catchup_rate, in place of vimp.ini's. 12-12 ghost test (a bot repeating a player 2 m aside,
+//                 straight runs): at 1.5 a running copy stayed 2.1-2.5 m behind, at 3 0.3-0.4 m; slid in both.
 // Read once a second (applyServerSync); back to 50 ms and vimp.ini's delay when the server sets none.
 int g_poseMs = 50;
 int g_iniDelayMs = -1;    // vimp.ini's delay_ms, kept while a server's vimp_delay_ms is in force
+float g_iniCatchup = -1;  // vimp.ini's catchup_rate, kept while a server's vimp_catchup_rate is in force
 uint64_t g_syncReadAt = 0;
 // This start's session number, in HELLO and repeated in WELCOME: a new one each time we start over (our reliable
 // lanes begin again), so the server opens a new session, and a WELCOME of an earlier start is not taken.
@@ -1167,6 +1170,20 @@ void applyServerSync(uint64_t now) {
         logf("sync: delay back to vimp.ini's %d ms", g_iniDelayMs);
         g_cfg.delayMs = g_iniDelayMs;
         g_iniDelayMs = -1;
+    }
+    std::string cr = scripts::serverConvar("vimp_catchup_rate");
+    float c = cr.empty() ? -1.0f : static_cast<float>(std::atof(cr.c_str()));
+    if (c > 0) {
+        c = std::max(0.5f, std::min(c, 5.0f));
+        if (g_iniCatchup < 0) g_iniCatchup = g_cfg.catchupRate;
+        if (std::fabs(g_cfg.catchupRate - c) > 0.001f) {
+            logf("sync: catchup_rate %.2f (server's vimp_catchup_rate; vimp.ini says %.2f)", c, g_iniCatchup);
+            g_cfg.catchupRate = c;
+        }
+    } else if (g_iniCatchup >= 0) {
+        logf("sync: catchup_rate back to vimp.ini's %.2f", g_iniCatchup);
+        g_cfg.catchupRate = g_iniCatchup;
+        g_iniCatchup = -1;
     }
 }
 
