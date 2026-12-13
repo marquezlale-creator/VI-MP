@@ -19,7 +19,7 @@ from [FIVEM-NATIVES.md](FIVEM-NATIVES.md), which `tools/compat_report.py` genera
 | Game natives | 1501 by name | Partial forever: GTA VI shares only 26 % of GTA V's names |
 | FiveM's own functions | 122 of 388 | Those that do not depend on the game are possible. Entity ones depend on sync |
 | State bags | Player, global, entity | Fully possible |
-| Resources | `fxmanifest`, `server.cfg`, hot `restart`/`ensure`/`start`/`stop`/`refresh` | Possible. Missing: manifest as real Lua, cached download |
+| Resources | `fxmanifest` (run as Lua), `server.cfg`, hot `restart`/`ensure`/`start`/`stop`/`refresh`, cached download | Done for what resources use |
 | NUI | WebView2 window over the game: `ui_page`, messages, callbacks, focus | Done for menus and HUDs. No DUI, no exclusive fullscreen |
 | Voice | Functions that only keep state | Possible with our own voice. It will not be real Mumble |
 | Entities and OneSync | Players synced by hand | Partial. There is no game netcode: each thing is synced separately |
@@ -317,7 +317,9 @@ There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones f
 
 **Exists.** `fxmanifest.lua` and `__resource.lua`, globs, `dependency`, `server.cfg` with `ensure`, `start`,
 `stop`, `exec`, `set`, `setr`, `sets`, `[category]` folders, sending client scripts, `LoadResourceFile`,
-`GetResourceState`, `GetResourcePath`, `GetResourceMetadata`, `GetNumResourceMetadata`. Server KVP (`SetResourceKvp`, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`,
+`GetResourceState`, `GetResourcePath`, `GetResourceMetadata`, `GetNumResourceMetadata`. The manifest runs as Lua, as in FiveM (every global name a directive; variables, `if` and
+loops work), in a sandbox with only `string`, `table` and `math`, a million instructions and 16 MB; one that does not
+run is read as text (`server/src/resources.rs`, the idea from SixM). Server KVP (`SetResourceKvp`, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`,
 `StartFindKvp`/`FindKvp`/`EndFindKvp`) in `kvp/<resource>.json` beside `server.cfg`, written safely at most once a
 second (`server/src/kvp.rs`). While the server runs:
 the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also through `ExecuteCommand` with the
@@ -331,7 +333,6 @@ bytes (`docs/PROTOCOL.md`).
 
 | Missing | Note |
 |---|---|
-| Manifest executed as Lua | It is read as text today. FiveM runs it, so a manifest with `if`, loops or variables is not understood. The fix is to run it in an isolated Lua where any global name is a directive |
 | `provide` | A resource alias |
 | `dependency` constraints (`/server:5000`, `/onesync`, `/gameBuild:...`) | Accept them and answer yes where it makes sense |
 | `server_only`, `lua54`, `game`, `fx_version`, `this_is_a_map` | Accept without complaining. `game 'gta5'` must not prevent loading |

@@ -183,7 +183,92 @@ fn table(t: &[Tok], mut i: usize) -> (Val, usize) {
     (Val::List(v), i)
 }
 
+/// A manifest, as FiveM reads it: run as Lua, every global name a directive (`fx_version 'cerulean'`,
+/// `files { ... }`, `convar_category 'Name' { ... }`), so variables, `if` and loops work. Run in a Lua of its own with
+/// only `string`, `table` and `math`, at most a million instructions and 16 MB. A manifest that does not run (an
+/// error, or past those limits) is read as text, as before. (The idea comes from SixM's manifest sandbox.)
 pub fn parse_manifest(src: &str) -> Manifest {
+    run_manifest(src).unwrap_or_else(|_| parse_manifest_text(src))
+}
+
+fn manifest_val(v: &mlua::Value) -> Option<Val> {
+    Some(match v {
+        mlua::Value::String(s) => Val::Str(s.to_string_lossy()),
+        mlua::Value::Integer(i) => Val::Str(i.to_string()),
+        mlua::Value::Number(n) => Val::Str(n.to_string()),
+        mlua::Value::Boolean(b) => Val::Str(b.to_string()),
+        mlua::Value::Table(t) => {
+            let mut out: Vec<Val> = (1..=t.raw_len()).filter_map(|i| t.raw_get::<mlua::Value>(i).ok()).filter_map(|v| manifest_val(&v)).collect();
+            // Values under names (`{ name = 'x' }`), after the list, in name order.
+            let mut named: Vec<(String, Val)> = t
+                .pairs::<mlua::Value, mlua::Value>()
+                .filter_map(|p| p.ok())
+                .filter_map(|(k, v)| match k {
+                    mlua::Value::String(k) => manifest_val(&v).map(|v| (k.to_string_lossy(), v)),
+                    _ => None,
+                })
+                .collect();
+            named.sort_by(|a, b| a.0.cmp(&b.0));
+            out.extend(named.into_iter().map(|n| n.1));
+            Val::List(out)
+        }
+        _ => return None,
+    })
+}
+
+fn run_manifest(src: &str) -> mlua::Result<Manifest> {
+    use std::sync::{Arc, Mutex};
+    let lua = mlua::Lua::new_with(mlua::StdLib::STRING | mlua::StdLib::TABLE | mlua::StdLib::MATH, mlua::LuaOptions::default())?;
+    lua.set_memory_limit(16 << 20)?;
+    let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let c = count.clone();
+    lua.set_global_hook(mlua::HookTriggers::new().every_nth_instruction(1000), move |_, _| {
+        if c.fetch_add(1000, std::sync::atomic::Ordering::Relaxed) > 1_000_000 {
+            Err(mlua::Error::runtime("the manifest ran too long"))
+        } else {
+            Ok(mlua::VmState::Continue)
+        }
+    })?;
+    let found: Arc<Mutex<Vec<(String, Val)>>> = Arc::default();
+    // Any global name not set by the manifest is a directive: calling it records (name, value); a string's call
+    // returns a function that, given a table, makes it `name 'string' { table }` (convar_category's form).
+    let f = found.clone();
+    let directive = lua.create_function(move |lua, name: String| {
+        let f = f.clone();
+        lua.create_function(move |lua, v: mlua::Value| {
+            let Some(val) = manifest_val(&v) else { return Ok(mlua::Value::Nil) };
+            let at = {
+                let mut d = f.lock().unwrap();
+                d.push((name.clone(), val));
+                d.len() - 1
+            };
+            let f2 = f.clone();
+            Ok(mlua::Value::Function(lua.create_function(move |_, t: mlua::Value| {
+                let mut d = f2.lock().unwrap();
+                if let (Some(entry), Some(tv)) = (d.get_mut(at), manifest_val(&t)) {
+                    let first = std::mem::replace(&mut entry.1, Val::List(Vec::new()));
+                    entry.1 = Val::List(vec![first, tv]);
+                }
+                Ok(())
+            })?))
+        })
+    })?;
+    let mt = lua.create_table()?;
+    mt.set(
+        "__index",
+        lua.create_function(move |_, (_, k): (mlua::Value, mlua::Value)| match k {
+            mlua::Value::String(s) => directive.call::<mlua::Function>(s.to_string_lossy()).map(mlua::Value::Function),
+            _ => Ok(mlua::Value::Nil),
+        })?,
+    )?;
+    lua.globals().set_metatable(Some(mt))?;
+    lua.load(src).set_name("=fxmanifest.lua").exec()?;
+    let directives = std::mem::take(&mut *found.lock().unwrap());
+    Ok(Manifest { directives })
+}
+
+/// The manifest read as text (what VI:MP did before it ran manifests): `key 'v'` and `key { ... }`.
+pub fn parse_manifest_text(src: &str) -> Manifest {
     let t = lex(src);
     let mut m = Manifest::default();
     let mut i = 0;
@@ -540,6 +625,37 @@ pub fn load(cfg: &ServerCfg, root: &Path) -> Loaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_runs_as_lua_with_variables_loops_and_conditions() {
+        let src = r#"
+            fx_version 'cerulean'
+            game 'gta5'
+            lua54 'yes'
+            local base = 'client/'
+            local list = {}
+            for _, f in ipairs({ 'a.lua', 'b.lua' }) do list[#list + 1] = base .. f end
+            client_scripts(list)
+            if #list == 2 then server_script 'server.lua' else server_script 'never.lua' end
+            convar_category 'Voice' { 'Settings', { { 'Range', '$voice_range', 'CV_INT', '3' } } }
+            dependencies { 'base', '/onesync' }
+            description ('made with ' .. string.upper('lua'))
+        "#;
+        let m = parse_manifest(src);
+        assert_eq!(m.client_scripts(), vec!["client/a.lua", "client/b.lua"]);
+        assert_eq!(m.server_scripts(), vec!["server.lua"]);
+        assert_eq!(m.first("description").as_deref(), Some("made with LUA"));
+        assert_eq!(m.dependencies(), vec!["base", "/onesync"]);
+        let cc = m.directives.iter().find(|d| d.0 == "convar_category").expect("convar_category");
+        assert_eq!(cc.1.strings(), vec!["Voice", "Settings", "Range", "$voice_range", "CV_INT", "3"]);
+        // Too long, or broken: read as text instead.
+        let looping = "fx_version 'cerulean'\nclient_script 'c.lua'\nwhile true do end\n";
+        assert_eq!(parse_manifest(looping).client_scripts(), vec!["c.lua"]);
+        let broken = "fx_version 'cerulean'\nclient_script 'c.lua'\nthis is not lua\n";
+        assert_eq!(parse_manifest(broken).client_scripts(), vec!["c.lua"]);
+        // No way out of the sandbox.
+        assert!(run_manifest("os.execute('x')").is_err() || run_manifest("io.open('x')").is_err());
+    }
 
     const PMA_LIKE: &str = r#"
 game 'common'
