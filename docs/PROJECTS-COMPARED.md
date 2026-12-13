@@ -41,48 +41,79 @@ Score: how developed and complete each is as a multiplayer project, 1 to 10.
 
 ## What VI:MP took (this round)
 
-Each item was written anew for VI:MP, with tests; `THIRD_PARTY.md` lists where each idea came from.
+Each item was written anew for VI:MP, with tests (Rust, the client's pure C++ with g++ and MSVC, and a smoke test of
+a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
+
+**Robustness and security**
 
 | What | Why it matters | Where |
 |---|---|---|
-| Watchdog on server scripts: 50M Lua instructions per call, 256 MB per resource (`vimp_script_instruction_limit`, `vimp_script_memory_mb`) | One `while true do end` froze the whole server for everyone | `server/src/script.rs` |
-| Server KVP: `SetResourceKvp`, `GetResourceKvp*`, `DeleteResourceKvp`, `StartFindKvp`... in `kvp/<resource>.json`, atomic writes, `quit` | They existed only on the client; server resources that saved with them failed | `server/src/kvp.rs` |
+| Watchdog on server scripts: 50M Lua instructions per call, 256 MB per resource | One `while true do end` froze the whole server for everyone | `server/src/script.rs` |
 | Limits before joining: INFO 10/s and HELLO 5/s per address, 5 wrong passwords lock an address for a minute | A forged address made the server an amplifier; passwords could be guessed at full speed | `server/src/guard.rs` |
-| MOVE limited to 60/s per entity and to real places; a game that never acks is put out at 65 536 waiting items | A flood of poses was relayed to everyone near; a client could make the server keep data for it for good | `server/src/lib.rs` |
-| Driverless vehicles go to who is near them (keep 150 m, release 250 m, 50 m margin); a kept vehicle is taken again | A car stayed with an owner who drove 1 km away, and a car the server kept was never picked up | `server/src/lib.rs` |
-| `baseevents:onPlayerKilled` / `onPlayerDied` from the server | The server knew the killer but only wrote a chat line | `server/src/script.rs` |
+| A stateless CHALLENGE: every newer client proves its address before it gets a place | A forged address took a place, got resources, or put a player out with a "new session" HELLO | `server/src/lib.rs`, `proto` |
+| The password proved with SHA-256 of a salt, never sent | It crossed the network in clear | `proto`, `client/sha256.h` |
+| MOVE at 60/s per entity and only at real places; a game that never acks is put out | A flood of poses was relayed to everyone near | `server/src/lib.rs` |
+| Impossible jumps of a player's position logged | An anti-cheat signal, with no false refusals | `server/src/lib.rs` |
 | Clean, unique player names | Control characters broke the chat; two players could share a `vimp:<name>` identifier | `server/src/lib.rs` |
-| `StartResource`, `StopResource`, cancelable `onResourceStarting`, `onResourceListRefresh` | Listed as missing in `docs/FIVEM-COMPAT.md` | `server/src/script.rs`, `manager.rs` |
-| CI on Linux for every push: tests, clippy, client tests with no game, a check for game data | Tests ran only when a release was built | `.github/workflows/ci.yml`, `tools/` |
-| A hardened systemd service | Only Pterodactyl was covered | `examples/systemd/` |
-| `vimp play` / `vimp status` warn when the game is not 1.0.2.1 | Another build failed in odd ways in the game | `cli/src/runtime.rs` |
+| A secret on the local NUI socket | Another program on the PC could read the pages' files and call their callbacks | `client/nui.cpp`, `cli/src/nui.rs` |
+| No programs or archives sent to players from a resource | A `.dll` in `files` went to every game | `server/src/manager.rs` |
 
-## Recommended next (not done here)
+**Networking and performance**
 
-These need the client (C++, Windows, the game), which can't be built or tested without the game, or a larger
-design. In order of value:
+| What | Why it matters | Where |
+|---|---|---|
+| Far players at a slower rate in a crowd (nearest 20 at full rate) | Each client got N × 20 poses a second | `server/src/lib.rs` |
+| Voice: each listener hears its 8 nearest talkers | Every game mixed every stream in a crowd | `server/src/lib.rs` |
+| Resource files kept between visits, sent as hashes | Every join sent every file again (168 KB became 1.7 KB in the tests) | `client/filecache.h`, `server/src/lib.rs` |
+| A session kept when the router changes port (REBIND) | The player was dropped and joined again | `proto`, `server`, `client/vimp.cpp` |
+| UPnP port forwarding with double-NAT detection (`sv_upnp 1`) | Hosts had to open ports by hand | `server/src/upnp.rs` |
+| Driverless vehicles go to who is near them | A car stayed with an owner 1 km away; a kept car was never picked up | `server/src/lib.rs` |
 
-1. **Identity by signature** (sixm, Sawgrass). Today HELLO sends the install key in clear, so a server's owner can
-   replay it and take that player's `license:` (and its ACE rights) on another server. The fix: an Ed25519 key per
-   install, the server sends a nonce, the client signs "vimp-auth-v1 | nonce | server address", and the license
-   becomes the hash of the public key. Needs a small client change (wire.h) and a protocol version.
-2. **Password challenge** (ReVIved-MP): the server sends a salt, the client answers SHA-256(password || salt), so
-   the password never crosses the network in clear.
-3. **A connection cookie** (gecko-vimp): a HELLO without a valid stateless cookie gets a small CHALLENGE and nothing
-   else, so a forged address can't take a slot, get resources, or drop a player with a "new session" HELLO.
-4. **Time and weather from the server** (ReVIved-MP, sixm, gecko-vimp): a server clock (ms per game minute) and a
-   weather with transitions, sent on join and on change; the client sets the clock only when more than a few game
-   minutes off. The server part is simple; the client natives need checking in the game.
-5. **Cached, hash-checked resource download** (gecko-vimp; listed in FIVEM-COMPAT): the welcome lists file hashes,
-   the client asks only for what it lacks. Today every file is sent on every join.
-6. **Send rates by rank in a crowd** (sixm): the nearest ~20 entities every tick, the others every 85-135 ms. sixm
-   measured that this keeps 40 and 80 players at the same cost.
-7. **Voice limits** (sixm): each listener hears the 8 nearest talkers; server-side whisper/normal/shout ranges.
-8. **UPnP / NAT-PMP for `vimp host`** (sixm, GotTwoApples, Menyoo), with CGNAT detection, so hosts don't have to
-   open ports by hand; later NAT punching with invite codes.
-9. **Keeping a session across an address change** (GotTwoApples): a secret token in WELCOME, and a REBIND message
-   after 3 s of silence, so a router changing ports does not drop and rejoin the player.
-10. **A sync audit bot** (Kerosene's `synccheck`, gecko-vimp): `vimp-bot --audit` grading rates, gaps, impossible
-    positions and duplicates, exiting 1 on failure, for CI and testers.
-11. **SQLite with an oxmysql surface** (SixM), for ESX/QBCore-style resources.
-12. **A game-to-launcher status file** (ViceM), so the window can show "connected" or "refused: wrong password".
+**FiveM compatibility and features**
+
+| What | Where |
+|---|---|
+| A database with oxmysql's surface: `MySQL.*` (callbacks, `.await`), `MySQL.Async`/`Sync`, `exports.oxmysql`, SQLite | `server/src/db.rs`, `prelude.lua` |
+| Server KVP (`SetResourceKvp`...), written atomically | `server/src/kvp.rs` |
+| `fxmanifest.lua` run as Lua (variables, `if`, loops) | `server/src/resources.rs` |
+| `StartResource`, `StopResource`, `onResourceStarting`, `onResourceListRefresh` | `server/src/script.rs` |
+| `baseevents:onPlayerKilled` / `onPlayerDied` from the server | `server/src/script.rs` |
+| `NetworkGetEntityOwner`, `GetEntityType` | `prelude_compat.lua` |
+| PvP state in each player's state bag (`pvpPassive`, `pvpTeam`) | `server/src/lib.rs` |
+| `worldsync`: one clock and weather for everyone, optional weather cycle | `testdata/example/resources/worldsync` |
+
+**Tools and operations**
+
+| What | Where |
+|---|---|
+| CI on every push: tests and clippy (Linux), client tests (g++ and MSVC), vimp.asi built on Windows, a smoke test, game-data and licence checks | `.github/workflows/ci.yml`, `tools/`, `deny.toml` |
+| `vimp-bot --audit`: grades a server's sync, exit 1 on a FAIL | `bot/src/audit.rs` |
+| `vimp_record`: every player's path, for `vimp-bot --replay` | `server/src/lib.rs` |
+| Tick time (p50/p99/worst) on the stats line, `resmon`, `quit` | `server/src/main.rs` |
+| The server list shows description, tags, game type, uptime, PvP rule; `vimp servers --best` | `proto`, `cli/src/main.rs` |
+| `vimp play --wait` / `vimp status` say the game's state (connected, refused and why) | `client/status.h`, `cli/src/gamestatus.rs` |
+| `vimp` warns when the game is not build 1.0.2.1 | `cli/src/runtime.rs` |
+| A hardened systemd service for Linux hosts | `examples/systemd/` |
+
+## Not done, and why
+
+1. **Identity by signature** (sixm, Sawgrass). Today HELLO carries the install key in clear, so the owner of any
+   server can replay it elsewhere as that player's `license:` (and its ACE rights). A real fix needs a secret that
+   never leaves the game (an Ed25519 key per install, the server's challenge signed), and so the `license:` value
+   changes for every player: ESX/QBCore data keyed by license would be orphaned unless servers migrate (for example,
+   trust on first use: bind each old license to the new key the first time it is seen, which an attacker who stole a
+   key and arrives first could abuse). A malicious server could also relay another server's challenge in real time.
+   This is a decision for the project's owners (how and when to migrate identities), not a change to make silently;
+   the stateless CHALLENGE added here is the base it would sign.
+2. **Shared traffic and pedestrians** (ReVIved-MP, sixm, gecko-vimp, GotTwoApples): one player's game drives the
+   NPCs near a group. VI:MP decided on a world with players only (FIVEM-COMPAT decision 3); this is a product choice
+   and a large client feature that needs testing in the game.
+3. **NAT punching, invite codes, a relay** (sixm, gecko-vimp, Kerosene, Menyoo): they need a public service to meet
+   at, which this repository does not run.
+4. **Signed updates and signed masterlist heartbeats** (sixm, gecko-vimp): they need a release key kept by the
+   owners and a change to the masterlist service.
+5. **Server-made entities** (`CreateVehicle` on the server; gecko-vimp, SixM): a game has to make them on the
+   server's word, which needs client work tested in the game.
+6. **Client gameplay** that only the game can test: a shared wanted level, a revive/downed state, reconnecting with
+   backoff instead of closing, races, Discord Rich Presence (needs a registered Discord application) and language
+   packs for the launcher.
