@@ -162,6 +162,26 @@ while the launcher is open would otherwise let a different build join after Conn
 This is not anti-cheat: someone with full control of the PC can edit or replace both the binaries and
 `client.sha256`. It keeps the installed release and what goes into the game aligned for normal use and updates.
 
+## What a server does against abuse
+
+A server answers anyone on the internet, and UDP's source address can be forged. `vimp-server` keeps these limits
+(`server/src/guard.rs`, `server/src/lib.rs`), with no setting needed:
+
+- **The server list's INFO** is answered at most 10 times a second per address (20 at once) and 2000 in all, so a
+  forged address cannot make the server send its bigger answer to a victim as often as asked.
+- **HELLO from an address that is not a player** is answered at most 5 times a second per address (10 at once). The
+  game repeats it every second, so a real player never notices. The local machine is not limited.
+- **Passwords**: after 5 wrong ones from one address within a minute, its HELLOs are refused for a minute without
+  looking at the password ("too many wrong passwords: wait N s").
+- **MOVE** (a position): at most 60 a second per entity (the game sends 20), 120 at once; more, and positions
+  farther than 100 km from the map's origin, are dropped, since each is relayed to everyone near.
+- **A game that pings but never acks** the reliable lane is put out ("network overflow") once 65 536 items wait for
+  it, instead of the server keeping and resending them for good.
+- **Server scripts** may run 50 million Lua instructions per call and hold 256 MB each (`docs/RESOURCES.md`).
+
+What was turned away is counted on the server's 10-second stats line. Ideas from GotTwoApples, gecko-vimp, SixM and
+Menyoo DX12, written anew.
+
 ## What VI:MP never does
 
 - **No administrator rights.** Every program carries a manifest with `requestedExecutionLevel asInvoker`

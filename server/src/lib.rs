@@ -13,6 +13,7 @@ pub mod combat;
 pub mod deferral;
 pub mod entities;
 pub mod drops;
+pub mod guard;
 pub mod http;
 pub mod ident;
 pub mod kvp;
@@ -79,6 +80,14 @@ pub const VOICE_ACK_MS: u64 = 250;
 /// Vehicles (blob::KIND_OWNER): a player handed a vehicle that sends no pose of it within this long loses it to
 /// the next nearest player who can take it, or to the server (which keeps it still).
 pub const HANDOVER_MS: u64 = 2_000;
+/// MOVEs one entity's owner may send a second on average (a client sends 20), and how many at once.
+pub const MOVE_RATE: f64 = 60.0;
+pub const MOVE_BURST: f64 = 120.0;
+/// A position farther than this from the map's origin on any axis (metres) is not a place: such a MOVE is dropped.
+pub const MAX_COORD: f32 = 100_000.0;
+/// Reliable items one player may leave unacked before it is put out: a client that pings but never acks would
+/// otherwise make the server keep (and resend) everything for it for good. Far above a big resource download.
+pub const MAX_UNACKED: usize = 65_536;
 /// The farthest (metres) a vehicle is handed to a player when its driver gets out or its owner leaves.
 pub const OWNER_REACH: f32 = 150.0;
 /// The farthest (metres) a player may be from a vehicle to be given one of its seats.
@@ -326,6 +335,8 @@ struct Entity {
     kept_since: Option<u64>,
     /// Routing bucket; player entities use the same number as their [`Player::bucket`].
     bucket: i32,
+    /// Its owner's MOVEs, rate limited (MOVE_RATE).
+    moves: combat::Bucket,
 }
 
 impl Entity {
@@ -347,6 +358,7 @@ impl Entity {
             jacked: BTreeMap::new(),
             kept_since: None,
             bucket: entities::DEFAULT_BUCKET,
+            moves: combat::Bucket::new(MOVE_BURST),
         }
     }
 }
@@ -413,6 +425,10 @@ pub struct Core {
     drops_log_at: u64,
     /// vimp_client_logs: text for the players' log files (path under client_logs_dir, bytes), for the caller to append.
     client_log_out: Vec<(String, Vec<u8>)>,
+    /// Limits on what anyone may make the server do before they are a player (`guard`).
+    pub guard: guard::Guard,
+    /// MOVEs dropped: past MOVE_RATE, or at no real place.
+    pub moves_dropped: u64,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -478,6 +494,8 @@ impl Core {
             drops_logged: Default::default(),
             drops_log_at: 0,
             client_log_out: Vec::new(),
+            guard: guard::Guard::default(),
+            moves_dropped: 0,
         }
     }
 
@@ -816,6 +834,10 @@ impl Core {
         self.poll(now);
         // The server list and freeroam ask what we are, outside any session.
         if let Some(t) = read_info_request(b) {
+            // The answer is bigger than the question: never as often as anyone asks (a forged address).
+            if !self.guard.info(from.ip(), now) {
+                return;
+            }
             let info = ServerInfo {
                 t,
                 version: VERSION,
@@ -826,6 +848,11 @@ impl Core {
                 locked: self.cfg.locked(),
             };
             self.out.push((from, info.encode()));
+            return;
+        }
+        // A HELLO from an address that is not a player's: answered within a rate (UDP's source can be forged, and an
+        // answer goes to it). The local machine is not limited (test bots, a host's own game).
+        if Msg::hello_version(b).is_some() && !self.by_addr.contains_key(&from) && !from.ip().is_loopback() && !self.guard.hello(from.ip(), now) {
             return;
         }
         if let Some(v) = Msg::hello_version(b) {
@@ -872,11 +899,27 @@ impl Core {
             (Msg::Hello { name, .. }, None) => {
                 // An empty one is none: a client that sends its session number sends a password field always.
                 let pw = Msg::hello_password(b).filter(|p| !p.is_empty());
-                if self.cfg.locked() && pw.as_deref() != self.cfg.password.as_deref() {
-                    let why = if pw.is_some() { "wrong password" } else { "this server needs a password" };
-                    self.log.push(format!("refused {from} ({name}): {why}"));
-                    self.send(from, &Msg::Refuse { reason: why.into() });
-                    return;
+                if self.cfg.locked() {
+                    // Too many wrong guesses from this address lately: not even looked at.
+                    if let Some(secs) = self.guard.password_locked(from.ip(), now) {
+                        let why = format!("too many wrong passwords: wait {secs} s");
+                        self.send(from, &Msg::Refuse { reason: why });
+                        return;
+                    }
+                    if pw.as_deref() != self.cfg.password.as_deref() {
+                        let why = if pw.is_some() { "wrong password" } else { "this server needs a password" };
+                        self.log.push(format!("refused {from} ({name}): {why}"));
+                        if pw.is_some() && self.guard.wrong_password(from.ip(), now) {
+                            self.log.push(format!(
+                                "{}: {} wrong passwords: its HELLOs are refused for {} s",
+                                from.ip(),
+                                guard::PASSWORD_TRIES,
+                                guard::PASSWORD_LOCK_MS / 1000
+                            ));
+                        }
+                        self.send(from, &Msg::Refuse { reason: why.into() });
+                        return;
+                    }
                 }
                 self.join(from, name, key, Msg::hello_session(b), replaced, now)
             }
@@ -906,6 +949,11 @@ impl Core {
                 let epoch = Msg::move_epoch(b);
                 let Some(e) = self.entities.get_mut(&net) else { return };
                 if e.owner != id {
+                    return;
+                }
+                // Not a place, or faster than any game sends: dropped (a flood would be relayed to everyone who sees it).
+                if pose.pos.iter().any(|c| c.abs() > MAX_COORD) || !e.moves.take(now, MOVE_RATE, MOVE_BURST) {
+                    self.moves_dropped += 1;
                     return;
                 }
                 // From an earlier time this player had it (an older client sends no epoch: its MOVE stands).
@@ -2068,6 +2116,11 @@ impl Core {
             self.players.iter().filter(|(_, p)| now.saturating_sub(p.last_seen) > TIMEOUT_MS).map(|(&id, _)| id).collect();
         for id in gone {
             self.drop_player(id, "timed out");
+        }
+        // A game that pings but never acks: everything for it would be kept, and resent, for good.
+        let flooded: Vec<u16> = self.players.iter().filter(|(_, p)| p.tx.unacked() > MAX_UNACKED).map(|(&id, _)| id).collect();
+        for id in flooded {
+            self.put_out(id, "network overflow", "Your game stopped confirming what the server sends.", "network overflow (no acks)");
         }
         self.kicked.retain(|_, k| now < k.until);
         self.connecting_step(now);

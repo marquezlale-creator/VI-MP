@@ -737,6 +737,14 @@ fn main() {
                 pkts_out as f64 / secs,
                 bytes_out as f64 / secs / 1024.0
             ));
+            // What was turned away since the server started (only once something was).
+            let g = core.guard.stats;
+            if g.info_dropped + g.hello_dropped + g.password_locked + core.moves_dropped > 0 {
+                log(&format!(
+                    "turned away so far: {} INFO and {} HELLO past their rate, {} HELLO while locked for wrong passwords, {} MOVE (too fast or nowhere)",
+                    g.info_dropped, g.hello_dropped, g.password_locked, core.moves_dropped
+                ));
+            }
             (pkts_in, pkts_out, bytes_out) = (0, 0, 0);
             next_stats = now + STATS_EVERY;
         }
