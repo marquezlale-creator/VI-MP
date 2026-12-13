@@ -87,7 +87,7 @@ jobs:
         run: |
           cmake -S client -B build/client -A x64 "-DVICEHOOK_DIR=$env:VICEHOOK_DIR"
           if ($LASTEXITCODE) { throw 'vimp.asi configure failed' }
-          cmake --build build/client --config Release --target vimp sha256_test filecache_test status_test identity_test follow_test interp_test netlost_test rendezvous_test
+          cmake --build build/client --config Release --target vimp sha256_test filecache_test status_test identity_test follow_test interp_test netlost_test rendezvous_test popshare_test
           if ($LASTEXITCODE) { throw 'vimp.asi build failed' }
       - name: Rust on Windows (vimp.exe's window, nui and the rest only built there)
         run: |
@@ -95,7 +95,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'cargo check failed' }
       - name: Client tests (MSVC)
         run: |
-          foreach ($t in 'sha256_test', 'filecache_test', 'status_test', 'identity_test', 'follow_test', 'interp_test', 'netlost_test', 'rendezvous_test') {
+          foreach ($t in 'sha256_test', 'filecache_test', 'status_test', 'identity_test', 'follow_test', 'interp_test', 'netlost_test', 'rendezvous_test', 'popshare_test') {
             & "build/client/Release/$t.exe"
             if ($LASTEXITCODE) { throw "$t failed" }
           }

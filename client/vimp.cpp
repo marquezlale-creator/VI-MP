@@ -34,6 +34,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "sha256.h"
+#include "popshare.h"
 #include "rendezvous.h"
 #include "status.h"
 #include "identity.h"
@@ -980,6 +981,31 @@ struct MyVehicle {
     bool handed = false;  // the server handed it to us (it was someone else's copy)
 };
 std::map<uint16_t, MyVehicle> g_myVehicles;  // by our own number for it (the CLAIM's local)
+
+// Shared population (popshare.h, the server's vimp_population): our role, and as a host the game's own people and
+// cars we share, by our number for them (0x4000 and up: never one of our vehicles').
+popshare::Told g_pop;
+bool popHost() { return g_pop.role == popshare::HOST; }
+struct Npc {
+    Entity e;
+    uintptr_t ptr = 0;  // the game's pointer (its key: the same entity while it lives)
+    bool car = false;
+    uint16_t net = 0;
+    uint64_t model = 0;
+    bool modelSent = false;
+    float prev[3] = {0, 0, 0};
+    uint64_t prevT = 0;
+    int32_t sentVeh = -1;  // the VEHICLE node said (net << 8 | seat), -1 none yet
+};
+std::map<uint16_t, Npc> g_npcs;
+uint16_t g_npcNext = 0;
+// ITEM_ENTITY for one of the people or cars we share: its network id. False: not one of them.
+bool npcEntity(uint16_t local, uint16_t net) {
+    auto f = g_npcs.find(local);
+    if (f == g_npcs.end()) return false;
+    f->second.net = net;
+    return true;
+}
 // The mirror's copy of our vehicle `local`.
 uint16_t mirrorVehNet(uint16_t local) { return static_cast<uint16_t>(0xFF00 | (local & 0xFF)); }
 
@@ -1494,6 +1520,18 @@ bool vehicleBlob(uint8_t kind, const std::vector<uint8_t>& b, uint64_t now) {
         if (b.size() >= 6) onSeat(rd16(b, 0), static_cast<int8_t>(b[2]), rd16(b, 3), b[5], now);
         return true;
     }
+    if (kind == 30) {  // KIND_POPULATION
+        popshare::Told t;
+        if (popshare::parse(b, t)) {
+            if (t.role != g_pop.role)
+                logf("population: the server says %s (up to %d people and %d cars within %.0f m)",
+                     t.role == popshare::HOST ? "we host this area's people and traffic"
+                     : t.role == popshare::GUEST ? "another player hosts this area's people and traffic" : "a world with players only",
+                     t.maxPeds, t.maxCars, t.radius);
+            g_pop = t;
+        }
+        return true;
+    }
     return false;
 }
 
@@ -1716,6 +1754,7 @@ void onItem(const Item& it, uint64_t now) {
         vsync::forget(it.net);
         g_controlsVersion.erase(it.net);  // its nodes follow
         if (it.owner == g_myId && it.local) {
+            if (npcEntity(it.local, it.net)) break;
             auto mv = g_myVehicles.find(it.local);
             if (mv != g_myVehicles.end()) {
                 mv->second.net = it.net;
@@ -5610,6 +5649,209 @@ void observeStep(Ped me, uint64_t now) {
 #include "freeroam.h"
 #include "population.h"
 #include "clearworld.h"
+
+// ---- shared population: what a host shares (popshare.h) ------------------------------------------------------
+// Twice a second the host looks at the game's own people and cars near it (the pools, as clearworld does, never
+// our ped, our cars or anyone's copies) and shares the nearest; ten times a second each shared one's pose goes out.
+namespace popsharing {
+
+uint64_t g_planAt = 0, g_moveAt = 0;
+bool g_wasHost = false;
+
+void releaseAll(const char* why) {
+    for (auto& [l, n] : g_npcs)
+        if (n.net && g_myId >= 0) {
+            Item g;
+            g.kind = ITEM_GONE;
+            g.net = n.net;
+            g_relSend.push(g);
+        }
+    if (!g_npcs.empty()) logf("population: let go of %zu shared people and cars (%s)", g_npcs.size(), why);
+    g_npcs.clear();
+}
+
+void plan(Ped me, uint64_t now) {
+    if (population::g.posAt == -1) population::findPos(me);
+    if (population::g.posAt < 0 || clearworld::g_refBroken || getGameVersion() != 1794606036u) return;
+    Vector3 at = ENTITY::GET_ENTITY_COORDS(me, FALSE);
+    int keptN = 0;
+    std::unordered_set<uintptr_t> ours;
+    auto keep = clearworld::keptPointers(me, keptN, ours);
+    const float reach = g_pop.radius * 1.2f;
+    std::vector<popshare::Seen> seen;
+    for (int type : {3, 2}) {
+        for (uintptr_t p : poolEntries(type, 8192)) {
+            if (keep.count(p)) continue;
+            float x = 0, y = 0, z = 0;
+            if (!population::entityPos(p, x, y, z)) continue;
+            float d2 = (x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) + (z - at.z) * (z - at.z);
+            if (d2 <= reach * reach) seen.push_back({static_cast<uint64_t>(p), d2, type == 2});
+        }
+    }
+    std::map<uint64_t, bool> shared;
+    for (auto& [l, n] : g_npcs) shared[static_cast<uint64_t>(n.ptr)] = n.car;
+    popshare::Plan pl = popshare::plan(seen, shared, g_pop.radius, g_pop.maxPeds, g_pop.maxCars);
+    for (uint64_t key : pl.release)
+        for (auto it = g_npcs.begin(); it != g_npcs.end(); ++it)
+            if (static_cast<uint64_t>(it->second.ptr) == key) {
+                if (it->second.net) {
+                    Item g;
+                    g.kind = ITEM_GONE;
+                    g.net = it->second.net;
+                    g_relSend.push(g);
+                }
+                g_npcs.erase(it);
+                break;
+            }
+    for (uint64_t key : pl.claim) {
+        uintptr_t p = static_cast<uintptr_t>(key);
+        Npc n;
+        n.ptr = p;
+        n.car = std::any_of(seen.begin(), seen.end(), [&](const popshare::Seen& s) { return s.key == key && s.car; });
+        if (!clearworld::refOf(p, n.e)) continue;
+        bool mission = false, player = false;
+        if (!clearworld::guardedBool(0xB24B442EEC7E6F09ull, n.e, mission) || mission) continue;  // IS_ENTITY_A_MISSION_ENTITY
+        if (!n.car && (!clearworld::guardedBool(0x73934974EDACB3CBull, n.e, player) || player)) continue;  // IS_PED_A_PLAYER
+        // Someone in a car we do not share would walk along the road in the others' games: shared with its car only.
+        if (!n.car && PED::IS_PED_IN_ANY_VEHICLE(n.e, FALSE, FALSE, FALSE)) {
+            Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, n.e, FALSE);  // GET_VEHICLE_PED_IS_USING
+            uintptr_t vp = v.valid() ? resolveEntity(&v) : 0;
+            bool carShared = false;
+            for (auto& [l, o] : g_npcs) carShared = carShared || (o.car && o.ptr == vp);
+            if (!vp || !carShared) continue;
+        }
+        n.model = n.car ? vehicleModelOf(n.e) : modelOf(n.e);
+        if (!n.model) continue;
+        uint16_t local = 0;
+        for (int tries = 0; tries < 0x4000 && !local; ++tries) {
+            uint16_t c = static_cast<uint16_t>(0x4000 | (g_npcNext++ & 0x3FFF));
+            if (!g_npcs.count(c)) local = c;
+        }
+        if (!local) break;
+        g_npcs[local] = n;
+        Item c;
+        c.kind = ITEM_CLAIM;
+        c.local = local;
+        c.entityKind = n.car ? ENTITY_TRAFFIC : ENTITY_PED;
+        g_relSend.push(c);
+    }
+    static uint64_t saidAt = 0;
+    if (now - saidAt >= 60000) {
+        saidAt = now;
+        int cars = 0;
+        for (auto& [l, n] : g_npcs) cars += n.car;
+        logf("population: sharing %zu people and %d cars (%zu near)", g_npcs.size() - cars, cars, seen.size());
+    }
+}
+
+void moves(uint64_t now) {
+    std::map<uintptr_t, uint16_t> carNet;
+    for (auto& [l, n] : g_npcs)
+        if (n.car && n.net) carNet[n.ptr] = n.net;
+    for (auto it = g_npcs.begin(); it != g_npcs.end();) {
+        Npc& n = it->second;
+        // Still the same entity? (A pointer the game reused is someone else.)
+        if (!ENTITY::DOES_ENTITY_EXIST(n.e) || resolveEntity(&n.e) != n.ptr) {
+            if (n.net) {
+                Item g;
+                g.kind = ITEM_GONE;
+                g.net = n.net;
+                g_relSend.push(g);
+            }
+            it = g_npcs.erase(it);
+            continue;
+        }
+        if (!n.net) {
+            ++it;
+            continue;
+        }
+        Vector3 at = ENTITY::GET_ENTITY_COORDS(n.e, FALSE);
+        Pose p;
+        p.pos[0] = at.x;
+        p.pos[1] = at.y;
+        p.pos[2] = at.z;
+        p.heading = ENTITY::GET_ENTITY_HEADING(n.e);
+        if (n.car) {
+            Vector3 r = vh::invoke<Vector3>(0x3CD34B701F635079ull, n.e, 2);  // GET_ENTITY_ROTATION
+            p.rot[0] = r.x;
+            p.rot[1] = r.y;
+        }
+        if (n.prevT && now > n.prevT) {
+            float dt = static_cast<float>(now - n.prevT) / 1000.0f;
+            for (int k = 0; k < 3; ++k) p.vel[k] = (p.pos[k] - n.prev[k]) / dt;
+            if (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] > 200.f * 200.f) p.vel[0] = p.vel[1] = p.vel[2] = 0;
+        }
+        std::memcpy(n.prev, p.pos, sizeof n.prev);
+        n.prevT = now;
+        if (!n.car) {
+            float speed = std::sqrt(p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]);
+            p.flags = speed < 0.3f ? 0 : speed < 2.2f ? 1 : speed < 4.5f ? 2 : 3;  // the gait, as a player's
+        }
+        if (!n.modelSent) {
+            std::vector<uint8_t> d(16, 0);
+            std::memcpy(d.data(), &n.model, 8);
+            pushNode(n.net, NODE_APPEARANCE, d);
+            n.modelSent = true;
+        }
+        // A person at the wheel of a car we share: its copy sits there in the others' games.
+        if (!n.car) {
+            uint16_t vnet = 0;
+            int seat = 0;
+            if (PED::IS_PED_IN_ANY_VEHICLE(n.e, FALSE, FALSE, FALSE)) {
+                Vehicle v = vh::invoke<Entity>(0xE5D157829F6B52FEull, n.e, FALSE);  // GET_VEHICLE_PED_IS_USING
+                uintptr_t vp = v.valid() ? resolveEntity(&v) : 0;
+                auto f = carNet.find(vp);
+                if (f != carNet.end()) {
+                    vnet = f->second;
+                    seat = -1;
+                    for (int s = -1; s < 8; ++s)
+                        if (pedInSeat(v, s) == n.e) {
+                            seat = s;
+                            break;
+                        }
+                }
+            }
+            int32_t packed = vnet ? (static_cast<int32_t>(vnet) << 8 | static_cast<uint8_t>(static_cast<int8_t>(seat))) : 0;
+            if (packed != n.sentVeh) {
+                pushNode(n.net, NODE_VEHICLE, vehicleData(vnet, seat));
+                n.sentVeh = packed;
+            }
+        }
+        Writer w(MOVE);
+        w.put<uint16_t>(n.net);
+        w.put<uint32_t>(++g_seq);
+        w.put<uint32_t>(sharedNow(now));
+        w.pose(p);
+        sendMsg(w);
+        ++it;
+    }
+}
+
+// Every frame, from tick().
+void step(Ped me, uint64_t now) {
+    const bool host = popHost() && g_myId >= 0;
+    if (host != g_wasHost) {
+        g_wasHost = host;
+        if (host) {
+            // The parked cars come back for a host (empty_world turned them off over the map); the population
+            // sphere goes in population::step.
+            if (!population::g_empty.generatorsBroken && nativeExists(population::kGeneratorsInArea)) population::guardedGenerators(true);
+        } else {
+            releaseAll(g_myId >= 0 ? "no longer the host" : "disconnected");
+        }
+    }
+    if (!host) return;
+    if (now - g_planAt >= 500) {
+        g_planAt = now;
+        plan(me, now);
+    }
+    if (now - g_moveAt >= 100) {
+        g_moveAt = now;
+        moves(now);
+    }
+}
+
+}  // namespace popsharing
 #include "actionprobe.h"
 #include "phone.h"
 
@@ -5671,6 +5913,7 @@ void tickBody() {
     phone::step(me, now);
     population::step(me, now);
     clearworld::step(me, now);
+    popsharing::step(me, now);
     actionprobe::step(me, now);
     gamescripts::step(me, now);
     g_carMe = me;  // spawnWorker makes the car

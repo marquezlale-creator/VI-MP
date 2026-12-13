@@ -153,6 +153,10 @@ add_executable(identity_test identity_test.cpp)
 target_link_libraries(identity_test PRIVATE ed25519)
 target_compile_options(identity_test PRIVATE /W4 /EHsc /utf-8)
 
+# popshare_test: what a population host shares (popshare.h), no game.
+add_executable(popshare_test popshare_test.cpp)
+target_compile_options(popshare_test PRIVATE /W4 /EHsc /utf-8)
+
 # rendezvous_test: joining through an introducer (rendezvous.h), no game.
 add_executable(rendezvous_test rendezvous_test.cpp)
 target_compile_options(rendezvous_test PRIVATE /W4 /EHsc /utf-8)

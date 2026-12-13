@@ -26,6 +26,9 @@
 #set sv_master 0
 # Only to use another masterlist (an http or https URL). Default: https://masterlist.vimp.app/heartbeat
 #set sv_masterUrl "https://masterlist.vimp.app/heartbeat"
+# Behind a router with no open port: keep a room at an introducer (vimp-introducer, docs/INTRODUCER.md);
+# players join with room:<code>@<introducer>. The key is server.key beside this file. Default: none.
+#set sv_introducer "intro.example.org:7790"
 
 # Extra info the server list shows next to the name: "sets" is like "set" but public.
 #sets tags "freeroam, english"
@@ -33,6 +36,9 @@
 # ---------------------------------------------------------------- Gameplay
 # World on each client: empty (default, players only + empty map sphere) or local (the game's own NPCs/traffic).
 #set vimp_world_mode "empty"
+# Shared people and traffic: one player per area shares its game's own (up to N people and N/2 cars), the
+# others see them (docs/POPULATION.md). Default: 0, a world with players only. 32 at most.
+#set vimp_population 0
 # Who may hurt whom: on, opt-in, teams or off. Default: on.
 #   on = everyone can shoot everyone; opt-in = only players who typed /pvp;
 #   teams = /team N groups players and friendly fire is off; off = nobody gets hurt.

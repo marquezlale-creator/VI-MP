@@ -523,7 +523,8 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 2. **Identity: a per-install `license:`.** Done. `vimp.asi` makes a key once (`%LOCALAPPDATA%\VIMP\license.key`)
    and says it in HELLO; the server publishes only its SHA-256 cut to 40 hex digits, as `license:` and `license2:`,
    and uses it in ACE (`identifier.license:<hash>`). It tells installs apart; it does not prove who somebody is.
-3. **Population: a world with players only.** No shared traffic or pedestrians.
+3. **Population: a world with players only.** No shared traffic or pedestrians by default. Since 2026-12-13
+   `vimp_population N` shares one player's people and traffic in each area with the others (docs/POPULATION.md).
 4. **JavaScript: a native `oxmysql`.** The plan is an `oxmysql` resource of our own, written in Rust, with the same
    exports (`query`, `single`, `scalar`, `insert`, `update`, `prepare`, `transaction` and their `_async` variants,
    plus `MySQL.*`). **Done (2026-12-13)**, built into the server rather than as a resource: `MySQL.query/single/

@@ -210,7 +210,8 @@ void clearAround(Ped me) {
 
 // Every frame, from tick().
 void step(Ped me, uint64_t now) {
-    if (!g_cfg.playersOnly) {
+    // A population host (the server's vimp_population) keeps the game's own people and traffic: it shares them.
+    if (!g_cfg.playersOnly || popHost()) {
         if (g_empty.sphere >= 0) {  // players_only turned off while playing: the game's own people come back
             bool was = g_cfg.emptyWorld;
             g_cfg.emptyWorld = false;
