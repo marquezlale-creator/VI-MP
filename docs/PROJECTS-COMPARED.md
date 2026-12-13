@@ -81,6 +81,8 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 | `NetworkGetEntityOwner`, `GetEntityType` | `prelude_compat.lua` |
 | PvP state in each player's state bag (`pvpPassive`, `pvpTeam`) | `server/src/lib.rs` |
 | `worldsync`: one clock and weather for everyone, optional weather cycle | `testdata/example/resources/worldsync` |
+| `wantedshare` and `revive` (optional resources; server side tested, client not tried in the game) | `testdata/example/resources` |
+| `vimpkey:`: a signed player key nobody can replay; join codes (`vimp code`) | `proto/src/identity.rs`, `proto/src/joincode.rs` |
 
 **Tools and operations**
 
@@ -112,5 +114,5 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    owners and a change to the masterlist service.
 5. **Server-made entities** (`CreateVehicle` on the server; gecko-vimp, SixM): a game has to make them on the
    server's word, which needs client work tested in the game.
-6. **Client gameplay** that only the game can test: a shared wanted level, a revive/downed state, races, Discord Rich Presence (needs a registered Discord application) and language
+6. **Client gameplay** that only the game can test: races, Discord Rich Presence (needs a registered Discord application) and language
    packs for the launcher.
