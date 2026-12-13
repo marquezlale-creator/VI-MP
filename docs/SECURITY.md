@@ -81,7 +81,8 @@ in `server.cfg`); versions without it never contact the masterlist.
   (`server/src/master.rs`). It then posts, at start and about once a minute (sooner, but no more than every
   15 seconds, if the masterlist asks for it), `https://masterlist.vimp.app/heartbeat` with exactly six fields:
   `name`, `port`, `players`, `max_players`, `version` and `locked` (whether it asks for a password), with
-  `VI-MP-server/<version>` as its user agent. No user name, path or e-mail. The masterlist sees the server's public
+  `VI-MP-server/<version>` as its user agent, plus `t`, `key` and `sig`: the time, the server's public key and its
+  Ed25519 signature (the private key stays in `server.key` beside `server.cfg`, docs/MASTERLIST.md). No user name, path or e-mail. The masterlist sees the server's public
   IP address and lists it, with those fields, for anyone to see. `sv_masterUrl` in `server.cfg` sends it to another
   `http(s)://` address instead.
 

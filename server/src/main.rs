@@ -655,7 +655,19 @@ fn main() {
                 log(&format!("masterlist: sv_master 1, but the server listens on {bind} only: players elsewhere cannot join (bind 0.0.0.0)"));
             }
             log(&format!("masterlist: publishing to {url} every {} s", vimp_server::master::INTERVAL.as_secs()));
-            Some(vimp_server::master::Master::new(url, Instant::now()))
+            let mut m = vimp_server::master::Master::new(url, Instant::now());
+            let dir = opts.cfg_path.as_deref().map(std::path::Path::new).and_then(|p| p.parent()).unwrap_or(std::path::Path::new("."));
+            let key_path = dir.join("server.key");
+            m.key = vimp_server::master::server_key(&key_path);
+            match &m.key {
+                Some(k) => {
+                    let pk = vimp_proto::identity::sign_bytes(k, b"").0;
+                    let hex: String = pk.iter().map(|x| format!("{x:02x}")).collect();
+                    log(&format!("masterlist: heartbeats signed with the key in {} (public {hex})", key_path.display()))
+                }
+                None => log(&format!("masterlist: cannot read or write {}: heartbeats unsigned", key_path.display())),
+            }
+            Some(m)
         }
         None => {
             log("masterlist: off (set sv_master 1 in server.cfg to be listed)");

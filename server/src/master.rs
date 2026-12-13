@@ -82,6 +82,60 @@ impl Heartbeat {
     }
 }
 
+/// The heartbeat signed by the server's key (`server.key` beside server.cfg): the body with `"t"` (unix seconds) and
+/// `"key"` (the public key, hex) added, then `"sig"`: the Ed25519 signature of "vimp-heartbeat-v1" and the body up to
+/// (without) `,"sig"`. A masterlist that checks it can tie a listing to its key and refuse a heartbeat someone else
+/// forged or replayed (an old `t`); one that does not ignores the extra fields. (Ideas from sixm's signed heartbeats
+/// and gecko-vimp's listing keys.)
+pub fn signed_json(hb: &Heartbeat, seed: &[u8; 32], unix_s: u64) -> String {
+    let base = hb.json();
+    let (pk, _) = vimp_proto::identity::sign_bytes(seed, b"");
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let unsigned = format!("{},\"t\":{unix_s},\"key\":\"{}\"}}", &base[..base.len() - 1], hex(&pk));
+    let mut msg = b"vimp-heartbeat-v1".to_vec();
+    msg.extend_from_slice(unsigned.as_bytes());
+    let (_, sig) = vimp_proto::identity::sign_bytes(seed, &msg);
+    format!("{},\"sig\":\"{}\"}}", &unsigned[..unsigned.len() - 1], hex(&sig))
+}
+
+/// What a masterlist does with a signed heartbeat: the key and whether the signature holds (None: not signed).
+pub fn check_signed(body: &str) -> Option<([u8; 32], bool)> {
+    let at = body.rfind(",\"sig\":\"")?;
+    let sig_hex = body[at + 8..].trim_end_matches(['}', '"']);
+    let unsigned = format!("{}}}", &body[..at]);
+    let key_hex = field(&unsigned, "key")?.trim_matches('"');
+    let unhex = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()).collect::<Option<Vec<u8>>>();
+    let pk: [u8; 32] = unhex(key_hex)?.try_into().ok()?;
+    let sig: [u8; 64] = unhex(sig_hex)?.try_into().ok()?;
+    let mut msg = b"vimp-heartbeat-v1".to_vec();
+    msg.extend_from_slice(unsigned.as_bytes());
+    Some((pk, vimp_proto::identity::verify_bytes(&pk, &msg, &sig)))
+}
+
+/// The server's key for signing heartbeats, kept in `path` (64 hex digits), made the first time.
+pub fn server_key(path: &std::path::Path) -> Option<[u8; 32]> {
+    if let Ok(s) = std::fs::read_to_string(path) {
+        let s = s.trim();
+        if s.len() == 64 {
+            let v: Option<Vec<u8>> = (0..32).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()).collect();
+            if let Some(k) = v.and_then(|v| <[u8; 32]>::try_from(v).ok()) {
+                return Some(k);
+            }
+        }
+    }
+    let mut seed = [0u8; 32];
+    let random = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed));
+    if random.is_err() {
+        use std::hash::{BuildHasher, RandomState};
+        for (i, c) in seed.chunks_mut(8).enumerate() {
+            c.copy_from_slice(&RandomState::new().hash_one((i, std::time::SystemTime::now(), std::process::id())).to_le_bytes());
+        }
+    }
+    let hex: String = seed.iter().map(|x| format!("{x:02x}")).collect();
+    std::fs::write(path, format!("{hex}\n")).ok()?;
+    Some(seed)
+}
+
 /// The text right after `"key":` in a flat JSON object, up to the next `,` or `}`.
 fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let pat = format!("\"{key}\"");
@@ -156,7 +210,7 @@ fn curl() -> Command {
 }
 
 /// Posts one heartbeat and waits for the answer (15 s at most). Blocking: run it off the tick.
-pub fn post(url: &str, hb: &Heartbeat) -> Result<Reply, String> {
+pub fn post(url: &str, hb: &Heartbeat, key: Option<&[u8; 32]>) -> Result<Reply, String> {
     use std::io::Write;
     let mut child = curl()
         .args(["-sS", "--proto", "=https,http", "--max-time", "15", "-X", "POST"])
@@ -169,7 +223,12 @@ pub fn post(url: &str, hb: &Heartbeat) -> Result<Reply, String> {
         .spawn()
         .map_err(|e| format!("cannot run curl.exe ({e})"))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(hb.json().as_bytes());
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let body = match key {
+            Some(k) => signed_json(hb, k, unix),
+            None => hb.json(),
+        };
+        let _ = stdin.write_all(body.as_bytes());
     }
     let out = child.wait_with_output().map_err(|e| format!("curl.exe: {e}"))?;
     if !out.status.success() {
@@ -188,6 +247,8 @@ pub fn post(url: &str, hb: &Heartbeat) -> Result<Reply, String> {
 /// (sooner when the masterlist's ttl is short), never two at once, and logs only when the outcome changes.
 pub struct Master {
     url: String,
+    /// The server's key: heartbeats are signed with it (`signed_json`).
+    pub key: Option<[u8; 32]>,
     next: Instant,
     pending: Option<Receiver<Result<Reply, String>>>,
     last: Option<String>,
@@ -195,7 +256,7 @@ pub struct Master {
 
 impl Master {
     pub fn new(url: &str, now: Instant) -> Master {
-        Master { url: url.trim().to_string(), next: now, pending: None, last: None }
+        Master { url: url.trim().to_string(), key: None, next: now, pending: None, last: None }
     }
 
     pub fn url(&self) -> &str {
@@ -218,9 +279,9 @@ impl Master {
             return None;
         }
         let (tx, rx) = channel();
-        let (url, hb) = (self.url.clone(), make());
+        let (url, hb, key) = (self.url.clone(), make(), self.key);
         let spawned = std::thread::Builder::new().name("masterlist".into()).spawn(move || {
-            let _ = tx.send(post(&url, &hb));
+            let _ = tx.send(post(&url, &hb, key.as_ref()));
         });
         match spawned {
             Ok(_) => {
@@ -275,6 +336,24 @@ mod tests {
     fn body_escapes_the_name() {
         let j = hb("a \"quoted\" \\ name").json();
         assert!(j.contains(r#""name":"a \"quoted\" \\ name""#), "{j}");
+    }
+
+    #[test]
+    fn a_signed_heartbeat_holds_and_a_changed_one_does_not() {
+        let seed = [5u8; 32];
+        let body = signed_json(&hb("My server"), &seed, 1_700_000_000);
+        assert!(body.starts_with(r#"{"name":"My server","port":30120"#) && body.contains(r#""t":1700000000,"key":""#), "{body}");
+        let (pk, ok) = check_signed(&body).unwrap();
+        assert!(ok);
+        assert_eq!(pk, vimp_proto::identity::sign_bytes(&seed, b"").0);
+        let forged = body.replace(r#""players":3"#, r#""players":30"#);
+        assert_eq!(check_signed(&forged).map(|c| c.1), Some(false), "a changed body");
+        assert_eq!(check_signed(&hb("x").json()), None, "not signed");
+        let dir = std::env::temp_dir().join(format!("vimp-serverkey-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let k1 = server_key(&dir.join("server.key")).unwrap();
+        assert_eq!(server_key(&dir.join("server.key")), Some(k1), "made once, kept");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

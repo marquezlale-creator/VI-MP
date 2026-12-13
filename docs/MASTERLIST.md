@@ -45,6 +45,26 @@ right after the server starts:
 Nothing else is sent: no Windows user name, no file paths, no e-mail. The masterlist sees the IP address the
 request comes from, as any server you connect to does.
 
+### Signed heartbeats
+
+The server makes an Ed25519 key the first time it publishes, in `server.key` beside `server.cfg` (64 hex
+digits; keep it private, and keep it when you move the server: it is what ties the listing to you). Every heartbeat
+then carries three more fields:
+
+```json
+{"name":"My VI:MP server", ..., "locked":false,"t":1700000000,"key":"<public key, 64 hex>","sig":"<128 hex>"}
+```
+
+- `t` is the server's clock in unix seconds, `key` the public key.
+- `sig` is the Ed25519 signature of the bytes `vimp-heartbeat-v1` followed by the body exactly as sent, up to
+  (without) `,"sig":...` and with the closing `}`.
+
+A masterlist that checks them can keep one listing per key (a second server cannot take over a name someone else
+holds), refuse a forged heartbeat, and refuse a replayed one whose `t` is far from its own clock. A masterlist that
+does not know the fields ignores them. `master::check_signed` in `server/src/master.rs` is the check, for a
+masterlist written in Rust. The log shows the public key at start. If the file cannot be written, the server says so
+and sends unsigned heartbeats.
+
 The masterlist answers `{"ok":true,"verified":true|false,"ttl":120}`. `verified` tells whether the masterlist
 could reach the server back on that port; `ttl` is how many seconds the entry stays listed without another
 heartbeat.
