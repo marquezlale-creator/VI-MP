@@ -50,6 +50,22 @@ alt:V, gta6-coop (MIT), and RAGEngineer's GTAVI-Native-Database (MIT) and GTAVI-
 things are done. No code from them is in this repository. Besides what the table above lists, FiveM / OneSync was
 read the same way.
 
+On 2026-12-13 these projects were read again for ideas (`docs/PROJECTS-COMPARED.md`). What came of it was written
+anew for VI:MP; no code from them was copied:
+
+| Idea | From | In our files |
+|---|---|---|
+| A watchdog on server scripts (instructions per call, memory per resource) | SixM (MIT), traidy2222/sixm (GPL-3.0), Sawgrass (docs) | `server/src/script.rs`, `prelude.lua` |
+| Server KVP kept in memory and written whole, atomically, off the tick | traidy2222/sixm | `server/src/kvp.rs` |
+| Limits before joining (INFO, HELLO, wrong passwords per address), MOVE rate, a cap on unacked items | GotTwoApples (GPL-3.0 with attribution terms; only the idea), gecko-vimp (ideas only: its current licence is not free), SixM, Menyoo DX12 | `server/src/guard.rs`, `server/src/lib.rs` |
+| Driverless vehicles moved away from an owner who left them | GotTwoApples, traidy2222/sixm, SixM, gecko-vimp | `server/src/lib.rs` (`vehicle_owner_choice`, `rebalance_vehicles`) |
+| A server-side death event for scripts | Sawgrass (docs) | `server/src/lib.rs`, `server/src/script.rs` (`baseevents:*`) |
+| Name rules (no control characters, unique) | traidy2222/sixm | `server/src/lib.rs` (`clean_name`, `unique_name`) |
+| StartResource, StopResource, onResourceStarting | gecko-vimp (ideas only) | `server/src/script.rs`, `server/src/manager.rs` |
+| A CI check that no game data is in the repo | Sawgrass | `tools/check_no_game_data.py`, `.github/workflows/ci.yml` |
+| A hardened systemd service and UDP buffers | Menyoo DX12 (`docs/RELAY_HOSTING.md`, MIT) | `examples/systemd/` |
+| The game build checked by its PE timestamp | 4PlayersCoop (GPL-3.0) | `cli/src/runtime.rs` |
+
 ## The game
 
 No game files, game code or Rockstar Games artwork are included. Grand Theft Auto and Rockstar Games are trademarks

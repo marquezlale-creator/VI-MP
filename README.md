@@ -173,6 +173,7 @@ What it builds on (full notices in `THIRD_PARTY.md`):
 - ReVIved-MP, GPL-3.0-or-later: the sync of a car's look and state, weapons and clothes on copies, and the PvP
   rules and shots are ported from it.
 - viper, GPL-3.0-or-later: giving a copy its weapon and clothes is ported from it.
-- Other ideas, not code, come from FiveM/OneSync, alt:V and gta6-coop (MIT).
+- Other ideas, not code, come from FiveM/OneSync, alt:V and gta6-coop (MIT), and from sixm (traidy2222), SixM,
+  GotTwoApples, gecko-vimp, Sawgrass, Menyoo DX12 and 4PlayersCoop (`THIRD_PARTY.md`, `docs/PROJECTS-COMPARED.md`).
 
 No game files are included. Grand Theft Auto and Rockstar Games are trademarks of Take-Two Interactive.
