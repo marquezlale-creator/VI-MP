@@ -245,6 +245,9 @@ if IS_SERVER then
 			-- Its signed key (nobody else can claim it): ACE and bans may trust it.
 			local key = host.player_key and host.player_key(tonumber(id) or 0)
 			if key then table.insert(ids, 'vimpkey:' .. key) end
+			-- vimp_license_from_key: license: is of the signed key; the install's is license_old: (to move data).
+			local old = host.player_license_old and host.player_license_old(tonumber(id) or 0)
+			if old then table.insert(ids, 'license_old:' .. old) end
 			return ids
 		end
 		function GetPlayerIdentifier(id, i) return GetPlayerIdentifiers(id)[(tonumber(i) or 0) + 1] end

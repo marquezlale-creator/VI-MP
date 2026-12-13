@@ -105,11 +105,10 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 
 ## Not done, and why
 
-1. **Replacing `license:`** with the signed key. Done instead: an added identifier, `vimpkey:`, proved with an
-   Ed25519 signature of the server's challenge (`docs/PROTOCOL.md`). Making `license:` itself come from the key would
-   orphan every server's data kept under the old values; when and how to migrate is the owners' call. A server the
-   player is connected to can still relay another server's challenge in real time (it would take a key
-   infrastructure to stop).
+1. **Replacing `license:`** with the signed key: done as an option, `vimp_license_from_key 1` (docs/IDENTITY.md).
+   Off by default: turning it on changes every keyed player's `license:`, so a server moves its data first (the old
+   value comes as `license_old:`, and bans by it still hold). A server the player is connected to can still relay
+   another server's challenge in real time (it would take a key infrastructure to stop).
 2. **Shared traffic and pedestrians** (ReVIved-MP, sixm, gecko-vimp, GotTwoApples): done as an option,
    `vimp_population` (docs/POPULATION.md); the default stays a world with players only (FIVEM-COMPAT decision 3).
    The client side needs trying in the game (what NPCs do besides moving is not sent).

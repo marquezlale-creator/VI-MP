@@ -39,6 +39,9 @@
 # Shared people and traffic: one player per area shares its game's own (up to N people and N/2 cars), the
 # others see them (docs/POPULATION.md). Default: 0, a world with players only. 32 at most.
 #set vimp_population 0
+# license: made of the player's signed key instead of the install key (license_old: keeps the old one, old bans
+# still hold). Changes every keyed player's license:, so move saved data first. Default: 0.
+#set vimp_license_from_key 0
 # Who may hurt whom: on, opt-in, teams or off. Default: on.
 #   on = everyone can shoot everyone; opt-in = only players who typed /pvp;
 #   teams = /team N groups players and friendly fire is off; off = nobody gets hurt.

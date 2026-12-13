@@ -543,3 +543,57 @@ fn a_signed_key_gives_a_vimpkey_identifier_nobody_can_replay() {
     });
     assert_eq!(core.player_key(eve.expect("Eve is in")), None, "but not as Ana's key");
 }
+
+#[test]
+fn license_from_key_is_opt_in_and_keeps_the_old_one() {
+    use vimp_proto::client::Client;
+    use vimp_server::ident;
+    let seed = [11u8; 32];
+    let install = "a".repeat(64);
+    let join = |core: &mut Core, at: SocketAddr, c: &mut Client| {
+        let mut now = 0;
+        while c.id.is_none() && c.refused.is_none() && now < 20_000 {
+            for d in c.tick(now) {
+                core.on_datagram(at, &d, now);
+            }
+            for (to, d) in core.take_out() {
+                if to == at {
+                    c.on_datagram(&d, now);
+                }
+            }
+            now += 100;
+        }
+    };
+    let player = || {
+        let mut c = Client::new("Ana");
+        c.identity = Some(seed);
+        c.key = Some(install.clone());
+        c
+    };
+    let key_id = vimp_proto::identity::key_id(&vimp_proto::identity::sign(&seed, &[0; 16]).0);
+    // Off (the default): license: is the install key's, as always.
+    let mut core = Core::new(Config::default());
+    let mut a = player();
+    join(&mut core, from(70, 1), &mut a);
+    let id = a.id.unwrap();
+    assert_eq!(core.player_license(id), Some(ident::license(&install).as_str()));
+    assert_eq!(core.player_license_old(id), None);
+    // On: license: is the signed key's; the install's goes on as license_old:.
+    let mut core = Core::new(Config { license_from_key: true, ..Config::default() });
+    let mut a = player();
+    join(&mut core, from(71, 1), &mut a);
+    let id = a.id.unwrap();
+    assert_eq!(core.player_license(id), Some(ident::license_from_key(&key_id).as_str()));
+    assert_eq!(core.player_license_old(id), Some(ident::license(&install).as_str()));
+    // A player with no signed key keeps the install's.
+    let mut b = Client::new("Bob");
+    b.key = Some("b".repeat(64));
+    join(&mut core, from(72, 1), &mut b);
+    assert_eq!(core.player_license(b.id.unwrap()), Some(ident::license(&"b".repeat(64)).as_str()));
+    // A ban by the old (install) license still keeps the player out.
+    let mut core = Core::new(Config { license_from_key: true, ..Config::default() });
+    core.ban_identifier(&format!("license:{}", ident::license(&install)), None, "old ban", "test");
+    let mut a = player();
+    join(&mut core, from(73, 1), &mut a);
+    assert!(a.id.is_none() && a.refused.is_some(), "banned under the old license");
+}

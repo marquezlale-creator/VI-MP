@@ -201,6 +201,11 @@ pub struct Config {
     /// and cars, at most this many people (and half as many cars), and the others see them (ideas from ReVIved-MP,
     /// sixm, gecko-vimp and GotTwoApples). MAX_POPULATION at most.
     pub population: u8,
+    /// vimp_license_from_key (off): a player who proved a signed key (`vimpkey:`) gets `license:` made of that key
+    /// (`ident::license_from_key`) instead of its install key; the install's goes on as `license_old:`, for scripts
+    /// moving their data, and bans by it still hold. Off by default: turning it on changes every keyed player's
+    /// `license:`, so data kept under the old values has to be moved (docs/IDENTITY.md).
+    pub license_from_key: bool,
     /// vimp_password_plain (on by default): a password sent in clear in HELLO (an older vimp.asi) is taken. Off: only
     /// the proof of a CHALLENGE is (a newer vimp.asi never sends the password itself to a server that challenges).
     pub password_plain: bool,
@@ -249,6 +254,7 @@ impl Default for Config {
             death_messages: true,
             crowd_near: 20,
             population: 0,
+            license_from_key: false,
             password_plain: true,
             require_challenge: false,
             record: false,
@@ -350,6 +356,8 @@ struct Player {
     token: u64,
     /// What goes after `vimpkey:`: the key it signed its CHALLENGE with (None: an older client, or no key).
     key_id: Option<String>,
+    /// vimp_license_from_key: its install key's license, now `license_old:` (`license` is the key's).
+    license_old: Option<String>,
     /// The files it keeps from earlier visits (KIND_HELLO_CACHE): first 8 bytes of each SHA-256.
     cache: HashSet<u64>,
     /// Its PvP state as last told to the scripts (passive, team).
@@ -629,6 +637,8 @@ pub struct Core {
     proven: HashSet<SocketAddr>,
     /// And the key each signed the CHALLENGE with (identity.rs): its `vimpkey:` identifier.
     proven_key: HashMap<SocketAddr, String>,
+    /// vimp_license_from_key: the install's license of a player joining from this address, until it is in.
+    license_old: HashMap<SocketAddr, String>,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -729,6 +739,7 @@ impl Core {
             },
             proven: HashSet::new(),
             proven_key: HashMap::new(),
+            license_old: HashMap::new(),
         }
     }
 
@@ -1051,6 +1062,11 @@ impl Core {
     }
 
     /// What goes after `license:` in a player's identifiers (None: its client sent no key).
+    /// vimp_license_from_key: the license of the player's install key, from before (`license_old:`).
+    pub fn player_license_old(&self, id: u16) -> Option<&str> {
+        self.players.get(&id).and_then(|p| p.license_old.as_deref())
+    }
+
     pub fn player_license(&self, id: u16) -> Option<&str> {
         self.players.get(&id).and_then(|p| p.license.as_deref())
     }
@@ -1547,11 +1563,25 @@ impl Core {
 
     /// A new client's HELLO, past the password: refused, kept connecting, or in.
     fn join(&mut self, from: SocketAddr, name: String, key: Option<String>, session: Option<u64>, replaced: Vec<u64>, now: u64) {
-        let license = key.map(|k| ident::license(&k));
+        let install = key.map(|k| ident::license(&k));
+        let (license, old) = match (self.cfg.license_from_key, self.proven_key.get(&from)) {
+            (true, Some(k)) => (Some(ident::license_from_key(k)), install),
+            _ => (install, None),
+        };
         let name = clean_name(&name);
         if self.refuse_banned(from, &name, license.as_deref()) {
             return;
         }
+        // A ban by the install's license (from before vimp_license_from_key) holds too.
+        if let Some(o) = old.as_deref() {
+            if self.refuse_banned(from, &name, Some(o)) {
+                return;
+            }
+        }
+        match old {
+            Some(o) => self.license_old.insert(from, o),
+            None => self.license_old.remove(&from),
+        };
         // Not "server full" yet: a resource may keep a queue with deferrals.
         if self.ask {
             return self.hold(from, name, license, session, replaced, now);
@@ -1629,6 +1659,7 @@ impl Core {
                 crowd: HashSet::new(),
                 crowd_sent: HashMap::new(),
                 proven: self.proven.remove(&from),
+                license_old: self.license_old.remove(&from),
                 key_id: self.proven_key.remove(&from),
                 cache: HashSet::new(),
                 pvp_told: None,

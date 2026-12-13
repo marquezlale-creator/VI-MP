@@ -78,6 +78,8 @@ pub struct PlayerInfo {
     pub license: Option<String>,
     /// What goes after `vimpkey:` (its signed key), set after it joined.
     pub key: Option<String>,
+    /// vimp_license_from_key: the install key's license, as `license_old:`.
+    pub license_old: Option<String>,
 }
 
 struct Connecting {
@@ -719,6 +721,11 @@ impl Runtime {
             lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().who(id).and_then(|p| p.license.clone())))?,
         )?;
         let h = host.clone();
+        let h2 = host.clone();
+        t.set(
+            "player_license_old",
+            lua.create_function(move |_, id: u16| Ok(h2.lock().unwrap().who(id).and_then(|p| p.license_old.clone())))?,
+        )?;
         t.set(
             "player_key",
             lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().who(id).and_then(|p| p.key.clone())))?,
@@ -1074,7 +1081,7 @@ impl Runtime {
     pub fn player_connecting(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
         {
             let mut h = self.host.lock().unwrap();
-            let info = PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string), key: None };
+            let info = PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string), key: None, license_old: None };
             h.connecting.insert(id, Connecting { info, deferrals: Deferrals::default(), ran: false });
             h.cancel.push(false);
         }
@@ -1104,7 +1111,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .players
-            .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string), key: None });
+            .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string), key: None, license_old: None });
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&old.unwrap_or(id).to_string()), Some(id), false, None);
     }
@@ -1162,6 +1169,13 @@ impl Runtime {
     pub fn set_player_key(&mut self, id: u16, key: Option<String>) {
         if let Some(p) = self.host.lock().unwrap().players.get_mut(&id) {
             p.key = key;
+        }
+    }
+
+    /// vimp_license_from_key: the player's install-key license, given to scripts as `license_old:`.
+    pub fn set_player_license_old(&mut self, id: u16, old: Option<String>) {
+        if let Some(p) = self.host.lock().unwrap().players.get_mut(&id) {
+            p.license_old = old;
         }
     }
 

@@ -9,6 +9,13 @@ pub fn license(key: &str) -> String {
     sha256(format!("vimp-license:{key}").as_bytes())[..20].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// `license:` made of the player's signed key (its `vimpkey:`) instead of its install key, with
+/// vimp_license_from_key: nobody can claim it without the key, and it stays the same on a new install that keeps
+/// the key. 40 hex digits, as the other.
+pub fn license_from_key(key_id: &str) -> String {
+    sha256(format!("vimp-license-from-key:{key_id}").as_bytes())[..20].iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

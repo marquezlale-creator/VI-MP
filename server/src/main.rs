@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_password_plain, vimp_require_challenge, vimp_record, vimp_crowd_near, vimp_population, vimp_client_logs and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_password_plain, vimp_require_challenge, vimp_record, vimp_crowd_near, vimp_population, vimp_license_from_key, vimp_client_logs and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to). sv_upnp 1: the home router forwards the port (UPnP).
@@ -149,6 +149,9 @@ fn config() -> (String, Config, Opts) {
                         "off" | "0" | "false" => c.require_challenge = false,
                         _ => log(&format!("server.cfg: vimp_require_challenge {d} is not on or off: keeping {}", if c.require_challenge { "on" } else { "off" })),
                     }
+                }
+                if let Some(v) = cfg.var("vimp_license_from_key").filter(|s| !s.trim().is_empty()) {
+                    c.license_from_key = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on");
                 }
                 if let Some(n) = cfg.var("vimp_population").filter(|s| !s.trim().is_empty()) {
                     match n.trim().parse::<u8>() {
@@ -484,6 +487,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 let lic = core.player_license(id).map(str::to_string);
                 rt.player_joined_from(old, id, &name, &ep, lic.as_deref());
                 rt.set_player_key(id, core.player_key(id).map(str::to_string));
+                rt.set_player_license_old(id, core.player_license_old(id).map(str::to_string));
             }
             ScriptIn::Dropped { id, reason } => rt.player_dropped(id, &reason),
             ScriptIn::ScriptsReady { id } => {

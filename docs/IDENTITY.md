@@ -94,3 +94,14 @@ it. The page sends `{cmd:'settings', name, larp, game, resolution, upscaler, qua
 path })`.
 Settings > Language picks the window's language (`language` in config.ini: `en`, `ro` or `es`; empty: Windows'
 language); the phrases are in `launcher/i18n.js`, one table per language.
+
+## `license:` from the signed key (`vimp_license_from_key`)
+
+By default `license:` is made of the install key (`%LOCALAPPDATA%\VIMP\license.key`), and the signed key gives a
+separate `vimpkey:`. With `set vimp_license_from_key 1` in server.cfg, a player who proved a signed key gets
+`license:` (and `license2:`) made of that key instead (`server/src/ident.rs`, `license_from_key`): nobody can claim it
+without the key. Its install key's license goes on as `license_old:`, so a resource can move a player's data from
+the old value to the new one the first time it sees both; a ban by the old license still keeps the player out.
+Players without a signed key (older clients) keep the install key's license. Turning it on changes the `license:` of
+every player with a key: move the data first, or turn it on on a new server.
+
