@@ -443,3 +443,33 @@ fn pvp_state_changes_reach_the_scripts() {
     assert_eq!(pvp(&mut core), vec![(true, 0)], "{:?}", core.log);
     let _ = id;
 }
+
+#[test]
+fn vimp_record_writes_each_players_path_for_the_bot_to_replay() {
+    let mut core = Core::new(Config { record: true, ..Config::default() });
+    let id = welcomed(&mut core, from(40, 1), "Ana");
+    // Its model, then 3 s of walking at 20 MOVEs a second.
+    let node = vimp_proto::Item::Node { net: id, node: vimp_proto::NODE_APPEARANCE, version: 1, data: vimp_proto::appearance(0x32ED_CFD0_1740_03E8, 0) };
+    core.on_datagram(from(40, 1), &Msg::Rel { seq: 1, item: node }.encode(), 10);
+    for i in 0..60u32 {
+        let now = 1000 + i as u64 * 50;
+        let pose = Pose { pos: [i as f32 * 0.07, 2.0, 3.0], heading: 1.5, vel: [1.4, 0.0, 0.0], flags: 1, ..Default::default() };
+        core.on_datagram(from(40, 1), &Msg::Move { net: id, seq: i + 1, t: now as u32, pose }.encode(), now);
+    }
+    let recs = core.take_records();
+    let file = recs[0].0.clone();
+    assert!(file.ends_with(&format!("-Ana-id{id}.csv")), "{file}");
+    assert!(recs.iter().all(|r| r.0 == file), "one file per visit");
+    let text: String = recs.iter().map(|r| String::from_utf8(r.1.clone()).unwrap()).collect();
+    let (rows, model) = vimp_proto::rec::parse(&text);
+    assert_eq!(model, Some(0x32ED_CFD0_1740_03E8));
+    assert!((29..=31).contains(&rows.len()), "10 rows a second: {}", rows.len());
+    assert_eq!(rows[0].0, 0);
+    let last = rows.last().unwrap();
+    assert!((last.0 as i64 - 2900).abs() <= 100 && (last.1.pos[0] - 59.0 * 0.07).abs() < 0.2 && last.1.flags == 1, "{last:?}");
+    // Off by default: nothing.
+    let mut core = Core::new(Config::default());
+    let id = welcomed(&mut core, from(41, 1), "Bea");
+    core.on_datagram(from(41, 1), &Msg::Move { net: id, seq: 1, t: 1, pose: Pose::default() }.encode(), 100);
+    assert!(core.take_records().is_empty());
+}

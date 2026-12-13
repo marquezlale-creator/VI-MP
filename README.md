@@ -117,6 +117,9 @@ from where you stand. Start the game; the badge in the corner turns green and th
 impossible positions or speeds, datagram sizes, duplicate copies, round trip): OK, WARN or FAIL per line, exit code 1
 on a FAIL. `tools/smoke.sh` runs a server, three bots and the audit on this PC; CI runs it on every push.
 
+`set vimp_record 1` in `server.cfg` writes every player's path, 10 rows a second, to `records/<date>/` beside it, in the
+client's recording format: `vimp-bot --replay records/<date>/<file>.csv` plays one back.
+
 ## Play over the network
 
 The host runs `vimp-server --bind 0.0.0.0:7788` and opens UDP 7788 in their firewall; every player sets

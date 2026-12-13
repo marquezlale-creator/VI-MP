@@ -186,6 +186,10 @@ pub struct Config {
     pub description: String,
     pub tags: Vec<String>,
     pub gametype: String,
+    /// vimp_record (off by default): every player's path, 10 rows a second, in the client's recording format
+    /// (`proto::rec`: t_ms,x,y,z,heading,vx,vy,vz,flags,model), one file per visit under `records/<date>/`, for
+    /// `vimp-bot --replay` and for looking into what happened. (Ideas from gecko-vimp's sv_record and ReVIved-MP.)
+    pub record: bool,
     /// vimp_require_challenge (off by default): a client that does not answer a CHALLENGE (an older vimp.asi) is
     /// refused, so every player proved its address before it got a place.
     pub require_challenge: bool,
@@ -224,6 +228,7 @@ impl Default for Config {
             crowd_near: 20,
             password_plain: true,
             require_challenge: false,
+            record: false,
             description: String::new(),
             tags: Vec::new(),
             gametype: String::new(),
@@ -324,6 +329,9 @@ struct Player {
     cache: HashSet<u64>,
     /// Its PvP state as last told to the scripts (passive, team).
     pvp_told: Option<(bool, u8)>,
+    /// vimp_record: its file (under records/), and when its last row was written.
+    rec_file: Option<String>,
+    rec_last: u64,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -544,6 +552,8 @@ pub struct Core {
     drops_log_at: u64,
     /// vimp_client_logs: text for the players' log files (path under client_logs_dir, bytes), for the caller to append.
     client_log_out: Vec<(String, Vec<u8>)>,
+    /// vimp_record: rows for the players' recordings (path under records/, text), for the caller to append.
+    record_out: Vec<(String, Vec<u8>)>,
     /// Limits on what anyone may make the server do before they are a player (`guard`).
     pub guard: guard::Guard,
     /// MOVEs dropped: past MOVE_RATE, or at no real place.
@@ -637,6 +647,7 @@ impl Core {
             drops_logged: Default::default(),
             drops_log_at: 0,
             client_log_out: Vec::new(),
+            record_out: Vec::new(),
             guard: guard::Guard::default(),
             moves_dropped: 0,
             rebalanced_at: 0,
@@ -797,6 +808,42 @@ impl Core {
     /// append), in order.
     pub fn take_client_logs(&mut self) -> Vec<(String, Vec<u8>)> {
         std::mem::take(&mut self.client_log_out)
+    }
+
+    /// vimp_record: rows to append to the players' recordings (file under records/, text).
+    pub fn take_records(&mut self) -> Vec<(String, Vec<u8>)> {
+        std::mem::take(&mut self.record_out)
+    }
+
+    /// vimp_record: a row of player `id`'s own pose, at most every 100 ms; the file and its header first.
+    fn record_pose(&mut self, id: u16, t: u32, pose: &Pose) {
+        let now = self.now;
+        let model = self
+            .entities
+            .get(&id)
+            .and_then(|e| e.nodes.get(&vimp_proto::NODE_APPEARANCE))
+            .and_then(|(_, d)| vimp_proto::read_appearance(d))
+            .map_or(0, |a| a.0);
+        let (y, mo, d, h, mi, s) = utc(self.unix_at_zero + now / 1000);
+        let Some(p) = self.players.get_mut(&id) else { return };
+        if p.rec_file.is_some() && now.saturating_sub(p.rec_last) < 100 {
+            return;
+        }
+        p.rec_last = now;
+        let mut text = String::new();
+        let file = match &p.rec_file {
+            Some(f) => f.clone(),
+            None => {
+                let f = format!("{y:04}-{mo:02}-{d:02}/{h:02}-{mi:02}-{s:02}-{}-id{id}.csv", file_safe(&p.name));
+                p.rec_file = Some(f.clone());
+                text.push_str("t_ms,x,y,z,heading,vx,vy,vz,flags,model\n");
+                f
+            }
+        };
+        let [x, y_, z] = pose.pos;
+        let [vx, vy, vz] = pose.vel;
+        text.push_str(&format!("{t},{x:.3},{y_:.3},{z:.3},{:.4},{vx:.3},{vy:.3},{vz:.3},{},0x{model:016X}\n", pose.heading, pose.flags));
+        self.record_out.push((file, text.into_bytes()));
     }
 
     pub fn player_names(&self) -> Vec<String> {
@@ -1196,6 +1243,9 @@ impl Core {
                     let name = self.players[&id].name.clone();
                     self.log.push(format!("vehicle {net}: {name} (id {id}) reports it"));
                 }
+                if self.cfg.record && net == id {
+                    self.record_pose(id, t, &pose);
+                }
                 if first {
                     let name = self.players[&id].name.clone();
                     self.log.push(format!("{name} (id {id}) first pose {:.1} {:.1} {:.1}", pose.pos[0], pose.pos[1], pose.pos[2]));
@@ -1477,6 +1527,8 @@ impl Core {
                 proven: self.proven.remove(&from),
                 cache: HashSet::new(),
                 pvp_told: None,
+                rec_file: None,
+                rec_last: 0,
                 token: {
                     let mut m = self.cookie_secret.to_vec();
                     m.extend_from_slice(b"token");

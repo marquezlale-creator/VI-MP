@@ -36,7 +36,7 @@ fn usage() -> ! {
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
-         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_password_plain, vimp_require_challenge, vimp_crowd_near, vimp_client_logs and vimp_resources); resources come from
+         sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_password_plain, vimp_require_challenge, vimp_record, vimp_crowd_near, vimp_client_logs and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to). sv_upnp 1: the home router forwards the port (UPnP).
@@ -136,6 +136,9 @@ fn config() -> (String, Config, Opts) {
                         "off" | "0" | "false" => c.death_messages = false,
                         _ => log(&format!("server.cfg: vimp_death_messages {d} is not on or off: keeping {}", if c.death_messages { "on" } else { "off" })),
                     }
+                }
+                if let Some(d) = cfg.var("vimp_record").filter(|s| !s.trim().is_empty()) {
+                    c.record = matches!(d.trim().to_ascii_lowercase().as_str(), "on" | "1" | "true");
                 }
                 if let Some(d) = cfg.var("vimp_require_challenge").filter(|s| !s.trim().is_empty()) {
                     match d.trim().to_ascii_lowercase().as_str() {
@@ -605,6 +608,13 @@ fn main() {
         ));
         w
     });
+    // vimp_record: the players' paths, beside server.cfg (records/), 20 MB a file and 2 GB in all at most.
+    let mut records = cfg.record.then(|| {
+        let base = opts.cfg_path.as_ref().and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf())).unwrap_or_default();
+        let w = ClientLogs::new(base.join("records"), 20 << 20, 2000 << 20);
+        log(&format!("records: on: every player's path, 10 rows a second, to {} (vimp-bot --replay plays one)", w.dir.display()));
+        w
+    });
     let mut core = Core::new(cfg);
     core.set_unix_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
     // bans.json beside server.cfg. One that cannot be read stops the server: an empty list written
@@ -780,6 +790,14 @@ fn main() {
             if sock.send_to(&b, to).is_ok() {
                 pkts_out += 1;
                 bytes_out += b.len() as u64;
+            }
+        }
+        let recs = core.take_records();
+        if let Some(w) = records.as_mut() {
+            for (file, text) in recs {
+                if let Some(l) = w.append(&file, &text) {
+                    log(&l);
+                }
             }
         }
         let logs = core.take_client_logs();
