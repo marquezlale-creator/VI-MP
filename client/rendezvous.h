@@ -14,7 +14,8 @@ namespace rdv {
 
 constexpr size_t kRoomLen = 12;
 constexpr const char* kDefaultPort = "7790";
-constexpr uint8_t kLookup = 3, kIntro = 4;
+constexpr uint8_t kLookup = 3, kIntro = 4, kPunch = 5, kRelayReq = 6, kRelayOffer = 7;
+constexpr int kPunchWaitMs = 1500;  // no PUNCH from the server by then: ask for the relay
 
 // A room code as typed: upper case, i/l as 1, o as 0, dashes and spaces left out; 12 of Crockford's base32.
 inline bool normalizeRoom(const std::string& in, std::string& out) {
@@ -57,11 +58,13 @@ inline bool parseRoomAddress(const std::string& s, std::string& room, std::strin
     return !host.empty() && !port.empty();
 }
 
-inline std::vector<uint8_t> lookup(const std::string& room) {
-    std::vector<uint8_t> v = {'V', 'R', kLookup};
+inline std::vector<uint8_t> lookup(const std::string& room, uint8_t type = kLookup) {
+    std::vector<uint8_t> v = {'V', 'R', type};
     v.insert(v.end(), room.begin(), room.end());
     return v;
 }
+inline std::vector<uint8_t> relayRequest(const std::string& room) { return lookup(room, kRelayReq); }
+inline bool isPunch(const uint8_t* b, size_t n) { return n >= 3 && b[0] == 'V' && b[1] == 'R' && b[2] == kPunch; }
 
 struct Intro {
     bool valid = false;  // an INTRO at all
@@ -71,9 +74,10 @@ struct Intro {
     uint16_t port = 0;
 };
 
-inline Intro parseIntro(const uint8_t* b, size_t n) {
+// INTRO, or (type kRelayOffer) RELAY_OFFER: the same layout.
+inline Intro parseIntro(const uint8_t* b, size_t n, uint8_t type = kIntro) {
     Intro r;
-    if (n < 4 || b[0] != 'V' || b[1] != 'R' || b[2] != kIntro) return r;
+    if (n < 4 || b[0] != 'V' || b[1] != 'R' || b[2] != type) return r;
     r.found = b[3] != 0;
     if (!r.found) {
         r.valid = true;

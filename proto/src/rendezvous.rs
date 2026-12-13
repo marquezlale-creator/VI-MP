@@ -19,8 +19,16 @@
 //! LOOKUP     VR 3  room[12]                   player -> introducer
 //! INTRO      VR 4  found:u8 addr              introducer -> player (the server's address) and -> server (the player's)
 //! PUNCH      VR 5                             server -> player
+//! RELAY_REQ  VR 6  room[12]                   player -> introducer: punching failed, relay me
+//! RELAY_OFFER VR 7 found:u8 addr              introducer -> player: send the game to this address instead
+//! RELAY_DATA VR 8  tag:u32 payload            introducer <-> server: a relayed player's game datagram
 //! addr: family:u8 (4 or 6), the address (4 or 16 bytes), port:u16 LE
 //! ```
+//!
+//! The relay (an introducer started with `--relay`): when no PUNCH reaches the player within PUNCH_WAIT, the player
+//! asks for a relay port and sends the game there as to a server; the introducer passes each datagram to the server
+//! inside RELAY_DATA (over the mapping the server's REGISTERs keep open) and back. The server sees each relayed
+//! player at an address of its own made from the tag (`relay_addr`), so nothing else in it changes.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -31,6 +39,11 @@ pub const REGISTERED: u8 = 2;
 pub const LOOKUP: u8 = 3;
 pub const INTRO: u8 = 4;
 pub const PUNCH: u8 = 5;
+pub const RELAY_REQ: u8 = 6;
+pub const RELAY_OFFER: u8 = 7;
+pub const RELAY_DATA: u8 = 8;
+/// How long a player waits for the server's PUNCH before asking for a relay.
+pub const PUNCH_WAIT: Duration = Duration::from_millis(1500);
 pub const DEFAULT_PORT: u16 = 7790;
 pub const ROOM_LEN: usize = 12;
 /// How often a server says it is still there; the introducer forgets a room after ROOM_TTL_S without it.
@@ -48,6 +61,25 @@ pub enum Rdv {
     Lookup { room: String },
     Intro { found: bool, addr: Option<SocketAddr> },
     Punch,
+    RelayReq { room: String },
+    RelayOffer { found: bool, addr: Option<SocketAddr> },
+    RelayData { tag: u32, payload: Vec<u8> },
+}
+
+/// The address a relayed player has in the server: a unique local IPv6 address made of its tag.
+pub fn relay_addr(tag: u32) -> SocketAddr {
+    SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0xfd56, 0x5652, 0x454c, 0x4159, 0, 0, (tag >> 16) as u16, tag as u16)), 1)
+}
+
+/// The tag of a relayed player's address (`relay_addr`); None: a real address.
+pub fn relay_tag(a: SocketAddr) -> Option<u32> {
+    match a.ip() {
+        IpAddr::V6(ip) if a.port() == 1 && ip.segments()[..6] == [0xfd56, 0x5652, 0x454c, 0x4159, 0, 0] => {
+            let s = ip.segments();
+            Some(u32::from(s[6]) << 16 | u32::from(s[7]))
+        }
+        _ => None,
+    }
 }
 
 pub fn is_rdv(b: &[u8]) -> bool {
@@ -144,6 +176,22 @@ impl Rdv {
                 }
             }
             Rdv::Punch => v.push(PUNCH),
+            Rdv::RelayReq { room } => {
+                v.push(RELAY_REQ);
+                v.extend_from_slice(room.as_bytes());
+            }
+            Rdv::RelayOffer { found, addr } => {
+                v.push(RELAY_OFFER);
+                v.push(*found as u8);
+                if let Some(a) = addr {
+                    put_addr(&mut v, *a);
+                }
+            }
+            Rdv::RelayData { tag, payload } => {
+                v.push(RELAY_DATA);
+                v.extend_from_slice(&tag.to_le_bytes());
+                v.extend_from_slice(payload);
+            }
         }
         v
     }
@@ -167,6 +215,12 @@ impl Rdv {
                 Rdv::Intro { found, addr: if found { Some(get_addr(&body[1..])?) } else { None } }
             }
             PUNCH => Rdv::Punch,
+            RELAY_REQ if body.len() == ROOM_LEN => Rdv::RelayReq { room: room(body)? },
+            RELAY_OFFER => {
+                let found = *body.first()? != 0;
+                Rdv::RelayOffer { found, addr: if found { Some(get_addr(&body[1..])?) } else { None } }
+            }
+            RELAY_DATA if body.len() >= 4 => Rdv::RelayData { tag: u32::from_le_bytes(body[..4].try_into().ok()?), payload: body[4..].to_vec() },
             _ => return None,
         })
     }
@@ -185,6 +239,48 @@ pub fn register_ok(key: &[u8; 32], t: u64, sig: &[u8; 64], unix_now: u64) -> boo
     let mut msg = SIGNED.to_vec();
     msg.extend_from_slice(&t.to_le_bytes());
     t.abs_diff(unix_now) <= MAX_SKEW_S && crate::identity::verify_bytes(key, &msg, sig)
+}
+
+/// The player's side, whole: the server's address (lookup), then up to PUNCH_WAIT for its PUNCH; with none (or
+/// `relay_only`), a relay port from the introducer. The address to send the game to, and whether it is a relay.
+pub fn meet(sock: &UdpSocket, introducer: SocketAddr, room: &str, timeout: Duration, relay_only: bool) -> Result<(SocketAddr, bool), String> {
+    let host = lookup(sock, introducer, room, timeout)?;
+    let old = sock.read_timeout().ok().flatten();
+    let mut buf = [0u8; 1500];
+    if !relay_only {
+        let until = Instant::now() + PUNCH_WAIT;
+        while Instant::now() < until {
+            let _ = sock.set_read_timeout(Some(until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1))));
+            if let Ok((n, from)) = sock.recv_from(&mut buf) {
+                if from == host && Rdv::decode(&buf[..n]) == Some(Rdv::Punch) {
+                    let _ = sock.set_read_timeout(old);
+                    return Ok((host, false));
+                }
+            }
+        }
+    }
+    let ask = Rdv::RelayReq { room: room.to_string() }.encode();
+    let start = Instant::now();
+    let mut out = Err(format!("no PUNCH from the server, and the introducer {introducer} offers no relay"));
+    'outer: while start.elapsed() < timeout {
+        let _ = sock.send_to(&ask, introducer);
+        let until = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < until {
+            let _ = sock.set_read_timeout(Some(until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1))));
+            if let Ok((n, from)) = sock.recv_from(&mut buf) {
+                match (from == introducer, Rdv::decode(&buf[..n])) {
+                    (true, Some(Rdv::RelayOffer { found: true, addr: Some(a) })) => {
+                        out = Ok((a, true));
+                        break 'outer;
+                    }
+                    (true, Some(Rdv::RelayOffer { found: false, .. })) => break 'outer,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let _ = sock.set_read_timeout(old);
+    out
 }
 
 /// The player's side: asks `introducer` for `room` from `sock` (the socket the game then uses), every 500 ms until
@@ -237,6 +333,10 @@ mod tests {
             Rdv::Intro { found: true, addr: Some(v4) },
             Rdv::Intro { found: false, addr: None },
             Rdv::Punch,
+            Rdv::RelayReq { room: "ABCDEFGHJKMN".into() },
+            Rdv::RelayOffer { found: true, addr: Some(v4) },
+            Rdv::RelayOffer { found: false, addr: None },
+            Rdv::RelayData { tag: 0xDEADBEEF, payload: b"VM\x01hello".to_vec() },
         ] {
             assert_eq!(Rdv::decode(&m.encode()), Some(m.clone()), "{m:?}");
         }
@@ -246,6 +346,10 @@ mod tests {
         assert!(!register_ok(&key, t + 1, &sig, t), "the time is signed");
         assert_eq!(Rdv::decode(b"VM\x01hello"), None, "a game message is not one");
         assert_eq!(Rdv::decode(b"VR\x03short"), None);
+        let a = relay_addr(0x1234_5678);
+        assert_eq!(relay_tag(a), Some(0x1234_5678));
+        assert_eq!(relay_tag(v4), None);
+        assert_eq!(relay_tag(v6), None);
     }
 
     #[test]

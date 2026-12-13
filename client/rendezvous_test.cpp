@@ -34,5 +34,13 @@ int main() {
     check(!rdv::parseIntro(intro, 8).valid, "a short INTRO");
     const uint8_t game[] = {'V', 'M', 4, 1};
     check(!rdv::parseIntro(game, sizeof game).valid, "a game message");
+    const auto rq = rdv::relayRequest("ABCDEFGHJKMN");
+    check(rq.size() == 15 && rq[2] == 6, "RELAY_REQ");
+    const uint8_t offer[] = {'V', 'R', 7, 1, 4, 127, 0, 0, 1, 0x10, 0x27};
+    const rdv::Intro o = rdv::parseIntro(offer, sizeof offer, rdv::kRelayOffer);
+    check(o.valid && o.found && o.port == 10000 && o.ip[0] == 127, "RELAY_OFFER");
+    check(!rdv::parseIntro(offer, sizeof offer).valid, "an offer is not an INTRO");
+    const uint8_t punch[] = {'V', 'R', 5};
+    check(rdv::isPunch(punch, 3) && !rdv::isPunch(game, sizeof game), "PUNCH");
     return g_fail ? 1 : 0;
 }

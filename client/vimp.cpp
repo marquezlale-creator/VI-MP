@@ -711,6 +711,77 @@ bool openPlainSocket();
 
 // server=room:<code>@<introducer>: asks the introducer, from the socket the game then uses, where the server is
 // (rendezvous.h). Up to 5 s, once at start. Sets g_sock and g_server.
+// What is left until `until` (GetTickCount64), as select's timeout.
+timeval msLeft(uint64_t until) {
+    const uint64_t now = GetTickCount64(), left = until > now ? until - now : 0;
+    return timeval{static_cast<long>(left / 1000), static_cast<long>((left % 1000) * 1000)};
+}
+
+// One question to the introducer (LOOKUP or RELAY_REQ), asked every 500 ms up to 10 times; its answer (INTRO or
+// RELAY_OFFER), or one that is not valid when none came.
+rdv::Intro askIntroducer(const std::vector<uint8_t>& ask, uint8_t answerType, const sockaddr_storage& intro, int introLen) {
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        sendto(g_sock, reinterpret_cast<const char*>(ask.data()), static_cast<int>(ask.size()), 0,
+               reinterpret_cast<const sockaddr*>(&intro), introLen);
+        const uint64_t until = GetTickCount64() + 500;
+        while (GetTickCount64() < until) {
+            fd_set rd;
+            FD_ZERO(&rd);
+            FD_SET(g_sock, &rd);
+            timeval tv = msLeft(until);
+            if (select(0, &rd, nullptr, nullptr, &tv) <= 0) break;
+            uint8_t buf[64];
+            sockaddr_storage from{};
+            int fromLen = sizeof from;
+            const int n = recvfrom(g_sock, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
+            if (n <= 0) continue;
+            const rdv::Intro r = rdv::parseIntro(buf, static_cast<size_t>(n), answerType);
+            if (r.valid) return r;
+        }
+    }
+    return rdv::Intro{};
+}
+
+// g_server from an INTRO or RELAY_OFFER; false if its IP family is not the socket's.
+bool setServerFrom(const rdv::Intro& r, int family, const std::string& room, const char* what) {
+    g_server = {};
+    if (r.family == 4 && family == AF_INET) {
+        auto* a = reinterpret_cast<sockaddr_in*>(&g_server);
+        a->sin_family = AF_INET;
+        std::memcpy(&a->sin_addr, r.ip, 4);
+        a->sin_port = htons(r.port);
+        g_serverLen = sizeof(sockaddr_in);
+    } else if (r.family == 6 && family == AF_INET6) {
+        auto* a = reinterpret_cast<sockaddr_in6*>(&g_server);
+        a->sin6_family = AF_INET6;
+        std::memcpy(&a->sin6_addr, r.ip, 16);
+        a->sin6_port = htons(r.port);
+        g_serverLen = sizeof(sockaddr_in6);
+    } else {
+        logf("room %s: %s is of another IP family than the introducer's", room.c_str(), what);
+        return false;
+    }
+    char text[64] = {};
+    inet_ntop(family, family == AF_INET ? static_cast<void*>(&reinterpret_cast<sockaddr_in*>(&g_server)->sin_addr)
+                                        : static_cast<void*>(&reinterpret_cast<sockaddr_in6*>(&g_server)->sin6_addr),
+              text, sizeof text);
+    logf("room %s: %s at %s port %u", room.c_str(), what, text, r.port);
+    return true;
+}
+
+bool sameAsServer(const sockaddr_storage& a) {
+    if (a.ss_family != g_server.ss_family) return false;
+    if (a.ss_family == AF_INET) {
+        auto *x = reinterpret_cast<const sockaddr_in*>(&a), *y = reinterpret_cast<const sockaddr_in*>(&g_server);
+        return x->sin_port == y->sin_port && std::memcmp(&x->sin_addr, &y->sin_addr, 4) == 0;
+    }
+    auto *x = reinterpret_cast<const sockaddr_in6*>(&a), *y = reinterpret_cast<const sockaddr_in6*>(&g_server);
+    return x->sin6_port == y->sin6_port && std::memcmp(&x->sin6_addr, &y->sin6_addr, 16) == 0;
+}
+
+// server=room:<code>@<introducer>: asks the introducer, from the socket the game then uses, where the server is
+// (rendezvous.h), then waits up to 1.5 s for the server's PUNCH; with none, asks for the introducer's relay and sends
+// the game there. Once at start, up to about 12 s. Sets g_sock and g_server.
 bool openRoomSocket(const std::string& room, const std::string& host, const std::string& port) {
     addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_UNSPEC;
@@ -726,52 +797,37 @@ bool openRoomSocket(const std::string& room, const std::string& host, const std:
     freeaddrinfo(res);
     g_sock = socket(family, SOCK_DGRAM, IPPROTO_UDP);
     if (g_sock == INVALID_SOCKET) { logf("socket failed: %d", WSAGetLastError()); return false; }
-    const std::vector<uint8_t> ask = rdv::lookup(room);
-    for (int attempt = 0; attempt < 10; ++attempt) {
-        sendto(g_sock, reinterpret_cast<const char*>(ask.data()), static_cast<int>(ask.size()), 0,
-               reinterpret_cast<const sockaddr*>(&intro), introLen);
+    const rdv::Intro r = askIntroducer(rdv::lookup(room), rdv::kIntro, intro, introLen);
+    if (!r.valid) {
+        logf("room %s: the introducer %s did not answer in 5 s", room.c_str(), host.c_str());
+        return false;
+    }
+    if (!r.found) {
+        logf("room %s: the introducer %s knows no such server (is it running, with sv_introducer?)", room.c_str(), host.c_str());
+        return false;
+    }
+    if (!setServerFrom(r, family, room, "the server")) return false;
+    // The server punches toward us when the introducer tells it: its PUNCH coming through means the way is open.
+    const uint64_t until = GetTickCount64() + rdv::kPunchWaitMs;
+    while (GetTickCount64() < until) {
         fd_set rd;
         FD_ZERO(&rd);
         FD_SET(g_sock, &rd);
-        timeval tv{0, 500000};
-        if (select(0, &rd, nullptr, nullptr, &tv) <= 0) continue;
+        timeval tv = msLeft(until);
+        if (select(0, &rd, nullptr, nullptr, &tv) <= 0) break;
         uint8_t buf[64];
         sockaddr_storage from{};
         int fromLen = sizeof from;
         const int n = recvfrom(g_sock, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
-        if (n <= 0) continue;
-        const rdv::Intro r = rdv::parseIntro(buf, static_cast<size_t>(n));
-        if (!r.valid) continue;
-        if (!r.found) {
-            logf("room %s: the introducer %s knows no such server (is it running, with sv_introducer?)", room.c_str(), host.c_str());
-            return false;
+        if (n > 0 && rdv::isPunch(buf, static_cast<size_t>(n)) && sameAsServer(from)) {
+            logf("room %s: the server's punch came through: joining it directly", room.c_str());
+            return true;
         }
-        g_server = {};
-        if (r.family == 4 && family == AF_INET) {
-            auto* a = reinterpret_cast<sockaddr_in*>(&g_server);
-            a->sin_family = AF_INET;
-            std::memcpy(&a->sin_addr, r.ip, 4);
-            a->sin_port = htons(r.port);
-            g_serverLen = sizeof(sockaddr_in);
-        } else if (r.family == 6 && family == AF_INET6) {
-            auto* a = reinterpret_cast<sockaddr_in6*>(&g_server);
-            a->sin6_family = AF_INET6;
-            std::memcpy(&a->sin6_addr, r.ip, 16);
-            a->sin6_port = htons(r.port);
-            g_serverLen = sizeof(sockaddr_in6);
-        } else {
-            logf("room %s: the server's address is of another IP family than the introducer's", room.c_str());
-            return false;
-        }
-        char text[64] = {};
-        inet_ntop(family, family == AF_INET ? static_cast<void*>(&reinterpret_cast<sockaddr_in*>(&g_server)->sin_addr)
-                                            : static_cast<void*>(&reinterpret_cast<sockaddr_in6*>(&g_server)->sin6_addr),
-                  text, sizeof text);
-        logf("room %s: the server is at %s port %u", room.c_str(), text, r.port);
-        return true;
     }
-    logf("room %s: the introducer %s did not answer in 5 s", room.c_str(), host.c_str());
-    return false;
+    const rdv::Intro o = askIntroducer(rdv::relayRequest(room), rdv::kRelayOffer, intro, introLen);
+    if (o.valid && o.found) return setServerFrom(o, family, room, "no punch from the server: through the introducer's relay");
+    logf("room %s: no punch from the server and no relay offered: trying the server directly anyway", room.c_str());
+    return true;
 }
 
 bool openSocket() {

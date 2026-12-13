@@ -737,12 +737,17 @@ fn main() {
         match sock.recv_from(&mut buf) {
             // The introducer's datagrams (VR...): our room's state, and players to punch toward.
             Ok((n, from)) if introducer.as_ref().is_some_and(|l| l.introducer == from) && vimp_proto::rendezvous::is_rdv(&buf[..n]) => {
-                let (punches, line) = introducer.as_mut().unwrap().on_packet(&buf[..n]);
-                for (to, b) in punches {
+                let r = introducer.as_mut().unwrap().on_packet(&buf[..n]);
+                for (to, b) in r.send {
                     let _ = sock.send_to(&b, to);
                 }
-                if let Some(l) = line {
+                if let Some(l) = r.log {
                     log(&l);
+                }
+                // A relayed player's game datagram: to the core as from its own address.
+                if let Some((from, payload)) = r.relayed {
+                    pkts_in += 1;
+                    core.on_datagram(from, &payload, ms());
                 }
             }
             Ok((n, from)) => {
@@ -858,6 +863,11 @@ fn main() {
         }
         core.poll(ms());
         for (to, b) in core.take_out() {
+            // To a relayed player: through the introducer.
+            let (to, b) = match introducer.as_ref().and_then(|l| l.wrap(to, &b).map(|w| (l.introducer, w))) {
+                Some(w) => w,
+                None => (to, b),
+            };
             if sock.send_to(&b, to).is_ok() {
                 pkts_out += 1;
                 bytes_out += b.len() as u64;

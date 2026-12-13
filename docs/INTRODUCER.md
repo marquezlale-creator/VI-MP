@@ -38,6 +38,26 @@ Open UDP 7790. It keeps rooms in memory (forgotten 70 s after the server's last 
 datagrams per IP address in 10 s, and prints one line a minute (rooms, registrations, introductions). It stores
 nothing on disk. Answers are no bigger than the questions, so it cannot be used to amplify a flood.
 
+## The relay (when punching fails)
+
+Started with `--relay <its public IP>`, the introducer also passes the game for players whose routers do not let
+punching through (two "symmetric" NATs: some mobile and company networks):
+
+```
+vimp-introducer --bind 0.0.0.0:7790 --relay 203.0.113.10
+```
+
+A player whose client got no PUNCH from the server within 1.5 s asks for the relay (RELAY_REQ); the introducer
+opens a UDP port for that player and offers it (RELAY_OFFER). The client sends the game there as to the server; the
+introducer passes each datagram to the server inside RELAY_DATA, over the mapping the server's REGISTERs keep open,
+and back. The server sees each relayed player at an address of its own (`fd56:5652:454c:4159::<tag>`), so bans,
+limits and everything else work per player. At most 64 players are relayed at once, 256 KB/s each way each, only
+datagrams from the IP address that asked are passed, and an idle relay closes after 60 s. Its ports are ephemeral
+ones: open that range in the firewall. The relay costs its machine the players' bandwidth (a player sends about
+2-5 KB/s and gets 5-40 KB/s, more in a crowd).
+
+`vimp-bot --relay --server room:...@...` goes through the relay even when punching works, to test it.
+
 ## How it works
 
 Every 20 s the server sends REGISTER from its game socket: its public key, the time and an Ed25519 signature of
@@ -54,6 +74,6 @@ HELLO (which the client repeats until WELCOME) reaches the server. Layouts: `pro
 ## Limits
 
 - Two "symmetric" NATs (some mobile networks and company firewalls, which change the port for each destination)
-  cannot meet this way; that needs a relay, which VI:MP does not run.
+  cannot punch through; they need an introducer started with `--relay` (above).
 - IPv4 and IPv6 both work, but the player, the introducer and the server must share one family.
 - The introducer sees the public addresses of servers and players who use it, as any server they join does.

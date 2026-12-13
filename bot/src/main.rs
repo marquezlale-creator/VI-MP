@@ -31,6 +31,8 @@ struct Cfg {
     server: SocketAddr,
     /// --server room:<code>@<introducer>: the room, and the introducer that knows the server's address.
     room: Option<(String, SocketAddr)>,
+    /// --relay: with a room, go through the introducer's relay even if punching would work (to test it).
+    relay: bool,
     count: usize,
     prefix: String,
     radius: f32,
@@ -73,7 +75,7 @@ struct Cfg {
 
 fn usage() -> ! {
     eprintln!(
-        "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT} | room:<code>@<introducer>] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
+        "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT} | room:<code>@<introducer> [--relay]] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase]\n\
          \x20        [--activities [--car-model 0xAB8A9425D879B1C4] [--gun 0x362C337E]]   (walk, jump, sprint, shoot, drive)\n\
          \x20        [--degrees]   (headings in degrees, as before; radians by default, as the game reads them)\n\
@@ -90,6 +92,7 @@ fn cfg() -> Cfg {
     let mut c = Cfg {
         server: format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
         room: None,
+        relay: false,
         count: 3,
         prefix: "bot".into(),
         radius: 5.0,
@@ -134,6 +137,10 @@ fn cfg() -> Cfg {
         }
         if k == "--drops" {
             c.drops = true;
+            continue;
+        }
+        if k == "--relay" {
+            c.relay = true;
             continue;
         }
         if k == "--degrees" {
@@ -265,10 +272,10 @@ fn gait(vel: [f32; 3]) -> u8 {
 fn bot_socket(c: &mut Cfg) -> UdpSocket {
     let sock = UdpSocket::bind("0.0.0.0:0").expect("socket");
     if let Some((room, intro)) = c.room.clone() {
-        match vimp_proto::rendezvous::lookup(&sock, intro, &room, Duration::from_secs(5)) {
-            Ok(a) => {
+        match vimp_proto::rendezvous::meet(&sock, intro, &room, Duration::from_secs(5), c.relay) {
+            Ok((a, relayed)) => {
                 if a != c.server {
-                    println!("room {room}: the server is at {a}");
+                    println!("room {room}: {} {a}", if relayed { "through the introducer's relay at" } else { "the server is at" });
                 }
                 c.server = a;
             }

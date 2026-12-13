@@ -113,10 +113,9 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 2. **Shared traffic and pedestrians** (ReVIved-MP, sixm, gecko-vimp, GotTwoApples): done as an option,
    `vimp_population` (docs/POPULATION.md); the default stays a world with players only (FIVEM-COMPAT decision 3).
    The client side needs trying in the game (what NPCs do besides moving is not sent).
-3. **A relay** (sixm, gecko-vimp, Kerosene, Menyoo): passing the game's traffic through a public machine costs its
-   owner bandwidth for every player, so it is left to whoever runs one. NAT punching is done: `vimp-introducer`,
-   `sv_introducer` and `room:<code>@<introducer>` (docs/INTRODUCER.md), with join codes and UPnP; only two
-   "symmetric" NATs still need a relay.
+3. **NAT punching and a relay** (sixm, gecko-vimp, Kerosene, Menyoo): done. `vimp-introducer`, `sv_introducer`
+   and `room:<code>@<introducer>` punch through; `vimp-introducer --relay <ip>` passes the game for players whose
+   punching fails (docs/INTRODUCER.md). Someone has to run one on a public machine and pay its bandwidth.
 4. **Signed masterlist heartbeats** (sixm, gecko-vimp): done end to end: servers sign (`server.key`) and
    `vimp-masterlist`, the list service now in this repository, checks them (`--require-signed` takes no other);
    the masterlist at masterlist.vimp.app has to run it. Signed updates are ready and off until the owners make a release key

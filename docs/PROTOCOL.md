@@ -411,5 +411,6 @@ challenge to them in real time (that would need a key infrastructure). Ed25519 i
 Outside the game protocol: datagrams starting `VR` (not `VM`) go between a server or a player and an introducer,
 and one kind (PUNCH) from the server to a player, who ignores it. `proto/src/rendezvous.rs` has the layouts:
 REGISTER (server: key, time, Ed25519 signature of `vimp-rdv-v1` and the time), REGISTERED (room, the address seen),
-LOOKUP (player: room), INTRO (found, address) and PUNCH. Addresses are a family byte (4 or 6), the address and the
+LOOKUP (player: room), INTRO (found, address), PUNCH, and for the relay RELAY_REQ (room), RELAY_OFFER (found,
+address) and RELAY_DATA (tag, a game datagram). Addresses are a family byte (4 or 6), the address and the
 port, little-endian. Use: docs/INTRODUCER.md.
