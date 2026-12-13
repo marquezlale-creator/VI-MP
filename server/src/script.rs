@@ -17,6 +17,7 @@ use crate::ace::{self, Acl};
 use crate::admin;
 use crate::deferral::{Connect, Deferrals};
 use crate::entities::{self, EntityView};
+use crate::kvp::Kvp;
 use crate::luaval;
 use crate::resources::{Manifest, Resource, Val};
 
@@ -176,7 +177,13 @@ struct Host {
     cancel: Vec<bool>,
     was_canceled: bool,
     entities: entities::ScriptEntities,
+    /// SetResourceKvp and the rest on the server (`kvp`), and when they were last handed to the disk.
+    kvp: Kvp,
+    kvp_flushed: Option<Instant>,
 }
+
+/// Server KVP is written at most this often (and when a resource stops, and on `quit`).
+pub const KVP_FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 pub struct Runtime {
     host: Arc<Mutex<Host>>,
@@ -368,6 +375,23 @@ impl Runtime {
         let r = res.clone();
         t.set("resource_name", lua.create_function(move |_, ()| Ok(r.clone()))?)?;
         t.set("is_server", lua.create_function(|_, ()| Ok(true))?)?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "kvp_get",
+            lua.create_function(move |_, k: String| Ok(h.lock().unwrap().kvp.get(&r, &k)))?,
+        )?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "kvp_set",
+            lua.create_function(move |_, (k, v): (String, Option<String>)| {
+                h.lock().unwrap().kvp.set(&r, &k, v.as_deref()).map_err(lerr)
+            })?,
+        )?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "kvp_find",
+            lua.create_function(move |_, prefix: String| Ok(h.lock().unwrap().kvp.keys(&r, &prefix)))?,
+        )?;
         t.set(
             "watchdog_tripped",
             lua.create_function(|lua, ()| Ok(lua.app_data_ref::<Budget>().is_some_and(|b| b.tripped())))?,
@@ -799,6 +823,7 @@ impl Runtime {
         };
         {
             let mut h = self.host.lock().unwrap();
+            h.kvp.unload(name);
             h.commands.retain(|_, (r, _)| r != name);
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut h.command_aces).into_iter().partition(|(r, _, _)| r == name);
             h.command_aces = rest;
@@ -1026,9 +1051,30 @@ impl Runtime {
         self.host.lock().unwrap().convars.iter().filter(|(_, v)| v.1).map(|(k, v)| (k.clone(), v.0.clone())).collect()
     }
 
-    /// Wakes the threads that are due, in every resource.
+    /// Wakes the threads that are due, in every resource; at most once a second, hands changed KVP to the disk.
     pub fn tick(&mut self) {
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
+        let mut h = self.host.lock().unwrap();
+        if h.kvp_flushed.is_none_or(|t| t.elapsed() >= KVP_FLUSH_EVERY) {
+            h.kvp_flushed = Some(Instant::now());
+            h.kvp.flush();
+            let errors = h.kvp.take_errors();
+            h.out.extend(errors.into_iter().map(Out::Print));
+        }
+    }
+
+    /// Keeps server KVP in `dir` (`kvp` beside server.cfg). Without it, server KVP lasts until the server stops.
+    pub fn set_kvp_dir(&mut self, dir: PathBuf) {
+        self.host.lock().unwrap().kvp = Kvp::new(Some(dir));
+    }
+
+    /// Writes every changed KVP and waits for it, at most `limit` (the server quitting). False if it took longer.
+    pub fn flush_kvp(&mut self, limit: std::time::Duration) -> bool {
+        let mut h = self.host.lock().unwrap();
+        let ok = h.kvp.flush_wait(limit);
+        let errors = h.kvp.take_errors();
+        h.out.extend(errors.into_iter().map(Out::Print));
+        ok
     }
 
     pub fn take_out(&mut self) -> Vec<Out> {
@@ -1279,6 +1325,63 @@ mod tests {
         rt.net_event(1, "ping", &luaval_args(""));
         let p = prints(&mut rt);
         assert!(p.iter().any(|l| l.contains("pong")), "{p:#?}");
+    }
+
+    #[test]
+    fn server_kvp_is_kept_across_restarts_and_found_by_prefix() {
+        let root = tmp("kvp");
+        let r = res(
+            &root,
+            "bank",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    RegisterNetEvent('save', function()
+                        SetResourceKvp('money:ana', 'lots')
+                        SetResourceKvpInt('money:eva', 42.9)
+                        SetResourceKvpFloat('rate', 1.5)
+                        SetResourceKvp('other', 'x')
+                        DeleteResourceKvp('other')
+                    end)
+                    RegisterNetEvent('load', function()
+                        local found = {}
+                        local h = StartFindKvp('money:')
+                        repeat
+                            local k = FindKvp(h)
+                            if k then found[#found + 1] = k end
+                        until not k
+                        EndFindKvp(h)
+                        print(('kvp %s %d %.1f %s [%s]'):format(GetResourceKvpString('money:ana'), GetResourceKvpInt('money:eva'),
+                            GetResourceKvpFloat('rate'), tostring(GetResourceKvpString('other')), table.concat(found, ',')))
+                    end)
+                    RegisterNetEvent('huge', function()
+                        local ok, err = pcall(SetResourceKvp, 'huge', string.rep('x', 2 * 1024 * 1024))
+                        print('huge ok=' .. tostring(ok))
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let dir = root.join("kvp");
+        let mut rt = Runtime::new(HashMap::new());
+        rt.set_kvp_dir(dir.clone());
+        rt.start(&r).unwrap();
+        rt.net_event(1, "save", &luaval_args(""));
+        rt.net_event(1, "huge", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("huge ok=false")), "{p:#?}");
+        assert!(rt.flush_kvp(std::time::Duration::from_secs(5)));
+        assert!(dir.join("bank.json").exists());
+        drop(rt);
+
+        let mut rt = Runtime::new(HashMap::new());
+        rt.set_kvp_dir(dir);
+        rt.start(&r).unwrap();
+        rt.net_event(1, "load", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("kvp lots 42 1.5 nil [money:ana,money:eva]")), "{p:#?}");
     }
 
     #[test]

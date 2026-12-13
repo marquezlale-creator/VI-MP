@@ -722,16 +722,6 @@ if not IS_SERVER then
 		if f then spawn(f, nil) end
 	end
 
-	-- Key-value storage per resource, kept on disk.
-	function SetResourceKvp(k, v) host.kvp_set(k, tostring(v)) end
-	SetResourceKvpNoSync = SetResourceKvp
-	function SetResourceKvpInt(k, v) host.kvp_set(k, tostring(math.floor(tonumber(v) or 0))) end
-	function SetResourceKvpFloat(k, v) host.kvp_set(k, tostring(tonumber(v) or 0.0)) end
-	function GetResourceKvpString(k) return host.kvp_get(k) end
-	function GetResourceKvpInt(k) return math.floor(tonumber(host.kvp_get(k)) or 0) end
-	function GetResourceKvpFloat(k) return tonumber(host.kvp_get(k)) or 0.0 end
-	function DeleteResourceKvp(k) host.kvp_set(k, nil) end
-
 	-- FiveM says the voice server is reached; VI:MP's is always "reached".
 	-- Each resource hears it once, from its own state (not TriggerEvent: that would reach the others again).
 	SetTimeout(500, function() __vimp_dispatch('mumbleConnected', msgpack.pack_args('vimp', false), nil, false, RES) end)
@@ -815,6 +805,38 @@ end
 local loadText = load
 function __vimp_load(src, name)
 	return loadText(backticks(src), name, 't')
+end
+
+-- ---- key-value storage per resource, kept on disk (the client's vimp-kvp-*.txt, the server's kvp/*.json) ----
+if host.kvp_set then
+	function SetResourceKvp(k, v) host.kvp_set(tostring(k), tostring(v)) end
+	SetResourceKvpNoSync = SetResourceKvp
+	function SetResourceKvpInt(k, v) host.kvp_set(tostring(k), tostring(math.floor(tonumber(v) or 0))) end
+	SetResourceKvpIntNoSync = SetResourceKvpInt
+	function SetResourceKvpFloat(k, v) host.kvp_set(tostring(k), tostring(tonumber(v) or 0.0)) end
+	SetResourceKvpFloatNoSync = SetResourceKvpFloat
+	function GetResourceKvpString(k) return host.kvp_get(tostring(k)) end
+	function GetResourceKvpInt(k) return math.floor(tonumber(host.kvp_get(tostring(k))) or 0) end
+	function GetResourceKvpFloat(k) return tonumber(host.kvp_get(tostring(k))) or 0.0 end
+	function DeleteResourceKvp(k) host.kvp_set(tostring(k), nil) end
+	DeleteResourceKvpNoSync = DeleteResourceKvp
+	function FlushResourceKvp() end
+	-- StartFindKvp('prefix') gives a handle; FindKvp(handle) the next key, nil at the end.
+	if host.kvp_find then
+		local finds, nextFind = {}, 0
+		function StartFindKvp(prefix)
+			nextFind = nextFind + 1
+			finds[nextFind] = { keys = host.kvp_find(tostring(prefix or '')), i = 0 }
+			return nextFind
+		end
+		function FindKvp(handle)
+			local f = finds[handle]
+			if not f then return nil end
+			f.i = f.i + 1
+			return f.keys[f.i]
+		end
+		function EndFindKvp(handle) finds[handle] = nil end
+	end
 end
 
 -- ---- the rest -------------------------------------------------------------------------------------

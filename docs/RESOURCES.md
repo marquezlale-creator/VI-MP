@@ -78,6 +78,7 @@ The command runs once the script that asked has returned, so a resource may rest
 | Threads: CreateThread, Wait, SetTimeout, promise, Citizen.Await | done |
 | Exports between resources, function references | done |
 | Convars, commands, msgpack, json, vector2/3/4, GetHashKey | done |
+| Server KVP: SetResourceKvp(Int/Float), GetResourceKvp*, DeleteResourceKvp, StartFindKvp/FindKvp/EndFindKvp | done: `kvp/<resource>.json` beside server.cfg (`server/src/kvp.rs`); `quit` in the console writes it before leaving |
 | State bags: Player(id).state, GlobalState, Entity(id).state, AddStateBagChangeHandler | done; replicated to clients |
 | Players: GetPlayers, GetPlayerName, GetPlayerPed, GetEntityCoords, DropPlayer, `vimp:<name>` identifiers | done |
 | Events playerJoining, playerDropped, onResourceStart, onResourceStop | done |

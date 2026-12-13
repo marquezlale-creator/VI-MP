@@ -41,7 +41,7 @@ fn usage() -> ! {
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to).
          Console: start/stop/restart/ensure <resource>, refresh (set vimp_autoreload 1 in the cfg to
-         restart a resource when its files change), say <text>, kick <id> [reason], ban <id|identifier>
+         restart a resource when its files change), say <text>, quit, kick <id> [reason], ban <id|identifier>
          [minutes] [reason], unban <identifier|#n>, banlist (bans.json beside the cfg), the ACE commands and
          RegisterCommand's."
     );
@@ -295,7 +295,9 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     // With scripts running, a new player waits for their playerConnecting, and a hit for weaponDamageEvent.
     core.ask_before_joining(true);
     core.script_damage = true;
-    let rt = Runtime::new(loaded.convars.clone());
+    let mut rt = Runtime::new(loaded.convars.clone());
+    // Server KVP (SetResourceKvp...) in kvp/<resource>.json beside server.cfg.
+    rt.set_kvp_dir(cfg_path.parent().unwrap_or(std::path::Path::new(".")).join("kvp"));
     let mut started = Vec::new();
     let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {
@@ -632,6 +634,17 @@ fn main() {
             let line = line.trim();
             if line.is_empty() {
                 continue;
+            }
+            // "quit": KVP to the disk (at most 2 s), then out. Closing the window loses at most the last second.
+            if line == "quit" || line == "exit" {
+                if let Some(s) = rt.as_mut() {
+                    if !s.rt.flush_kvp(Duration::from_secs(2)) {
+                        log("kvp: still writing after 2 s; quitting anyway");
+                    }
+                    handle_out(s, &mut core);
+                }
+                log("quit");
+                std::process::exit(0);
             }
             // "say <text>": a chat line from the server to every player.
             if let Some(text) = line.strip_prefix("say ") {

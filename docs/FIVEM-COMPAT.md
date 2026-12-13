@@ -314,7 +314,9 @@ There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones f
 
 **Exists.** `fxmanifest.lua` and `__resource.lua`, globs, `dependency`, `server.cfg` with `ensure`, `start`,
 `stop`, `exec`, `set`, `setr`, `sets`, `[category]` folders, sending client scripts, `LoadResourceFile`,
-`GetResourceState`, `GetResourcePath`, `GetResourceMetadata`, `GetNumResourceMetadata`. While the server runs:
+`GetResourceState`, `GetResourcePath`, `GetResourceMetadata`, `GetNumResourceMetadata`. Server KVP (`SetResourceKvp`, `GetResourceKvpString`/`Int`/`Float`, `DeleteResourceKvp`,
+`StartFindKvp`/`FindKvp`/`EndFindKvp`) in `kvp/<resource>.json` beside `server.cfg`, written safely at most once a
+second (`server/src/kvp.rs`). While the server runs:
 the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also through `ExecuteCommand` with the
 `command.<name>` right), `onResourceStop`, and `vimp_autoreload` (`docs/RESOURCES.md`).
 
@@ -330,7 +332,6 @@ the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also th
 | `@resource/file.lua` in `shared_script` | This is how ox_lib is loaded. It is dropped on the client side today: it has to be sent |
 | Cached, verified download | Pending |
 | `SaveResourceFile` | Only inside the resource's folder |
-| Server KVP (`SetResourceKvp` on the server) | Client only today |
 
 **Needs research.**
 
