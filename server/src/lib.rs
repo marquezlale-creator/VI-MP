@@ -172,10 +172,22 @@ pub struct Config {
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
+    /// vimp_crowd_near (20; 0: off): a player who sees more entities than this gets the nearest this many (and any
+    /// within CROWD_NEAR_M) at full rate, and the others at most every CROWD_INTERVAL_MS (at once when their pose
+    /// flags change): in a crowd each client got every pose of everyone, N x 20 a second. Idea from sixm, which
+    /// measured 40 and 80 players costing the same this way.
+    pub crowd_near: usize,
     /// vimp_password_plain (on by default): a password sent in clear in HELLO (an older vimp.asi) is taken. Off: only
     /// the proof of a CHALLENGE is (a newer vimp.asi never sends the password itself to a server that challenges).
     pub password_plain: bool,
 }
+
+/// Crowds (`Config::crowd_near`): entities this near always go at full rate...
+pub const CROWD_NEAR_M: f32 = 60.0;
+/// ...the others at most this often: under the client's playback delay (~120 ms), so they still move smoothly.
+pub const CROWD_INTERVAL_MS: u64 = 100;
+/// An entity at full rate keeps it until it is this many places past the cut (no flicker at the edge).
+pub const CROWD_HYSTERESIS: usize = 4;
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
 pub const KILL_CREDIT_MS: u64 = 10_000;
@@ -200,6 +212,7 @@ impl Default for Config {
             relay_instant: true,
             relay_batch_ms: 10,
             death_messages: true,
+            crowd_near: 20,
             password_plain: true,
         }
     }
@@ -285,6 +298,10 @@ struct Player {
     log_dropped: usize,
     /// The last player whose hit reached it: who, when, with what (0: their car).
     last_hurt: Option<(u16, u64, u64)>,
+    /// Crowds: the entities it gets at the slower rate (they are not relayed instantly), and when each last went
+    /// to it with which flags.
+    crowd: HashSet<u16>,
+    crowd_sent: HashMap<u16, (u64, u8)>,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -400,6 +417,26 @@ impl Entity {
             moves: combat::Bucket::new(MOVE_BURST),
         }
     }
+}
+
+/// The entities an observer gets at the crowd rate: none while it sees `near` or fewer; else those past the nearest
+/// `near` (ties by id) and farther than CROWD_NEAR_M, an entity already at full rate keeping it until it is
+/// CROWD_HYSTERESIS places past the cut. `kept`: (net, squared distance). `was`: the last tick's crowd.
+pub fn crowd_tier(kept: &[(u16, f32)], was: &HashSet<u16>, near: usize) -> HashSet<u16> {
+    if near == 0 || kept.len() <= near {
+        return HashSet::new();
+    }
+    let mut ranked: Vec<(u16, f32)> = kept.to_vec();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    ranked
+        .iter()
+        .enumerate()
+        .filter(|&(rank, &(net, d2))| {
+            let cut = if was.contains(&net) { near } else { near + CROWD_HYSTERESIS };
+            rank >= cut && d2 > CROWD_NEAR_M * CROWD_NEAR_M
+        })
+        .map(|(_, &(net, _))| net)
+        .collect()
 }
 
 fn owner_reason(r: u8) -> &'static str {
@@ -1088,8 +1125,13 @@ impl Core {
                 if instant {
                     // On to everyone who sees it (a player who does not yet gets it, with the entity, at the tick):
                     // at once with relay_batch_ms 0, else with the other poses of the next few ms.
-                    let to: Vec<u16> =
-                        self.players.iter().filter(|(&i, p)| i != id && p.sees.contains(&net)).map(|(&i, _)| i).collect();
+                    // Those who get it at the crowd rate have it at their next tick.
+                    let to: Vec<u16> = self
+                        .players
+                        .iter()
+                        .filter(|(&i, p)| i != id && p.sees.contains(&net) && !p.crowd.contains(&net))
+                        .map(|(&i, _)| i)
+                        .collect();
                     let batch = self.cfg.relay_batch_ms;
                     for i in to {
                         let due = self.relay_last.get(&i).map_or(now, |&l| (l + batch).max(now));
@@ -1351,6 +1393,8 @@ impl Core {
                 log_file: None,
                 log_window: (0, 0),
                 log_dropped: 0,
+                crowd: HashSet::new(),
+                crowd_sent: HashMap::new(),
             },
         );
         let key = self.pvp_key(id);
@@ -2347,31 +2391,44 @@ impl Core {
             let mut sees = HashSet::new();
             let mut scope_in = Vec::new();
             let mut scope_out = Vec::new();
+            // Who it sees, and how far: first, so a crowd can be ranked.
+            let mut kept: Vec<(u16, f32)> = Vec::new();
             for (&net, e) in &self.entities {
-                let Some((t, pose)) = e.pose else { continue };
-                if e.owner == id {
-                    continue;
-                }
-                if e.bucket != my_bucket {
+                let Some((_, pose)) = e.pose else { continue };
+                if e.owner == id || e.bucket != my_bucket {
                     continue;
                 }
                 // A player with no pose yet sees everyone; then within range, with hysteresis.
                 let keep = me.is_none_or(|me| me.dist2(&pose) <= if p.sees.contains(&net) { rout } else { rin });
-                if !keep {
-                    continue;
+                if keep {
+                    kept.push((net, me.map(|m| m.dist2(&pose)).unwrap_or(0.0)));
                 }
+            }
+            let crowd = crowd_tier(&kept, &p.crowd, self.cfg.crowd_near);
+            for &(net, dist_sq) in &kept {
+                let e = &self.entities[&net];
+                let Some((t, pose)) = e.pose else { continue };
                 sees.insert(net);
-                let dist_sq = me.map(|m| m.dist2(&pose)).unwrap_or(0.0);
                 let lod_skip = p.sees.contains(&net) && entities::pose_lod_skip(self.tick as u64, net, dist_sq);
-                // relay_instant: this tick's newest pose already reached the players who saw the entity.
-                let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net);
+                // relay_instant: this tick's newest pose already reached the players who saw the entity (not those
+                // that had it at the crowd rate: it was not relayed to them).
+                let relayed = e.relayed && e.fresh_since_tick && p.sees.contains(&net) && !p.crowd.contains(&net);
+                // At the crowd rate: at most every CROWD_INTERVAL_MS, or at once when its flags change.
+                let slow = crowd.contains(&net) && p.sees.contains(&net);
+                let crowd_skip = slow
+                    && p.crowd_sent.get(&net).is_some_and(|&(at, fl)| now.saturating_sub(at) < CROWD_INTERVAL_MS && fl == pose.flags);
                 // The poses that came since the last tick before the newest, oldest first (the receiver puts each in
-                // time order and ignores a repeat; an older client does the same).
-                if !relayed && !lod_skip {
-                    for &(ft, fpose) in &e.fresh {
-                        moved.push(Moved { net, t: ft, pose: fpose });
+                // time order and ignores a repeat; an older client does the same). At the crowd rate, the newest only.
+                if !relayed && !lod_skip && !crowd_skip {
+                    if !slow {
+                        for &(ft, fpose) in &e.fresh {
+                            moved.push(Moved { net, t: ft, pose: fpose });
+                        }
                     }
                     moved.push(Moved { net, t, pose });
+                    if slow {
+                        p.crowd_sent.insert(net, (now, pose.flags));
+                    }
                 }
                 if !p.sees.contains(&net) {
                     if e.kind == ENTITY_PLAYER && net != id {
@@ -2401,6 +2458,8 @@ impl Core {
                     scope_out.push(net);
                 }
             }
+            p.crowd_sent.retain(|n, _| crowd.contains(n));
+            p.crowd = crowd;
             p.sees = sees;
             for other in scope_in {
                 self.script_in.push(ScriptIn::PlayerScope { for_player: id, other, entered: true });

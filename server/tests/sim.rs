@@ -25,6 +25,8 @@ struct World {
     now: u64,
     /// Datagrams the server sent to the clients.
     to_clients: u64,
+    /// Bytes the server sent to the clients.
+    bytes_to_clients: u64,
     /// How far one frame goes (10 ms; 1 to see waits under 10 ms).
     step_ms: u64,
 }
@@ -35,7 +37,7 @@ impl World {
     }
 
     fn with(cfg: Config, cond: Conditions, seed: u64) -> World {
-        World { core: Core::new(cfg), net: SimNet::new(cond, seed), cl: Vec::new(), skew: Vec::new(), dead: Vec::new(), now: 0, to_clients: 0, step_ms: 10 }
+        World { core: Core::new(cfg), net: SimNet::new(cond, seed), cl: Vec::new(), skew: Vec::new(), dead: Vec::new(), now: 0, to_clients: 0, bytes_to_clients: 0, step_ms: 10 }
     }
 
     fn add(&mut self, name: &str) -> usize {
@@ -97,6 +99,7 @@ impl World {
         }
         for (a, b) in self.core.take_out() {
             self.to_clients += 1;
+            self.bytes_to_clients += b.len() as u64;
             self.net.send(now, SERVER, (a.port() - 10_000) as usize, b);
         }
         for i in 0..self.cl.len() {
@@ -477,6 +480,67 @@ fn a_crowd_gets_its_poses_soon_in_few_datagrams() {
     let (few_batch_pkts, few_batch) = crowd(3, true, 10);
     eprintln!("3 players: each {few_each_pkts:.0}/s {few_each:.1} ms, batched {few_batch_pkts:.0}/s {few_batch:.1} ms");
     assert!(few_batch <= few_each + 3.0, "3 players: batched {few_batch:.1} ms vs each {few_each:.1} ms");
+}
+
+/// 40 players spread over 400 m (a crowd of many where each sees all): bytes a second to each client, and how old
+/// (ms) the nearest other player's newest pose is for one of them, with `crowd_near` (0: off).
+fn spread_crowd(crowd_near: usize) -> (f64, f64) {
+    let cond = Conditions { loss: 0.0, duplicate: 0.0, delay_ms: 25, jitter_ms: 10 };
+    let mut cfg = Config { crowd_near, max: 64, ..Config::default() };
+    cfg.set_range(500.0);
+    let mut w = World::with(cfg, cond, 33);
+    w.step_ms = 1;
+    let n = 40;
+    let ids: Vec<usize> = (0..n).map(|i| w.add(&format!("P{i}"))).collect();
+    let x = |i: usize| i as f32 * 10.0;
+    let send = |w: &mut World| {
+        for &i in &ids {
+            if w.now % 50 == (i as u64 * 7) % 50 && w.cl[i].id.is_some() {
+                let (id, l) = (w.id(i), w.local(i));
+                w.cl[i].send_move(id, at(x(i)), l);
+            }
+        }
+    };
+    w.run(3000, send);
+    let near = w.id(ids[1]);
+    let (start, mut age, mut k) = (w.bytes_to_clients, 0u64, 0u64);
+    w.run(5000, |w| {
+        send(w);
+        let Some(st) = w.cl[ids[0]].server_now(w.local(ids[0])) else { return };
+        if let Some(last) = w.cl[ids[0]].remotes.get(&near).and_then(|r| r.timeline.last_t()) {
+            age += st.wrapping_sub(last) as u64;
+            k += 1;
+        }
+    });
+    assert!(ids.iter().all(|&i| w.cl[i].remotes.len() >= n - 1), "everyone still sees everyone");
+    ((w.bytes_to_clients - start) as f64 / 5.0 / n as f64, age as f64 / k.max(1) as f64)
+}
+
+#[test]
+fn in_a_crowd_far_players_cost_less_and_near_ones_stay_as_fresh() {
+    let (off_bytes, off_age) = spread_crowd(0);
+    let (on_bytes, on_age) = spread_crowd(20);
+    eprintln!("40 players over 400 m: {off_bytes:.0} B/s per client, nearest {off_age:.0} ms old; with the crowd rate {on_bytes:.0} B/s, {on_age:.0} ms");
+    // The 19 farthest go at 10 a second instead of 20: about a fifth less in all.
+    assert!(on_bytes < off_bytes * 0.85, "crowd rate {on_bytes:.0} B/s vs {off_bytes:.0} B/s");
+    assert!(on_age <= off_age + 5.0, "the nearest stays as fresh: {on_age:.0} ms vs {off_age:.0} ms");
+}
+
+#[test]
+fn the_crowd_tier_ranks_by_distance_with_a_margin() {
+    use std::collections::HashSet;
+    use vimp_server::{crowd_tier, CROWD_HYSTERESIS, CROWD_NEAR_M};
+    let far = |i: u16| (i, (CROWD_NEAR_M + 10.0 + i as f32).powi(2));
+    let kept: Vec<(u16, f32)> = (1..=30).map(far).collect();
+    assert!(crowd_tier(&kept[..20], &HashSet::new(), 20).is_empty(), "20 or fewer: none");
+    assert!(crowd_tier(&kept, &HashSet::new(), 0).is_empty(), "off");
+    let fresh = crowd_tier(&kept, &HashSet::new(), 20);
+    assert_eq!(fresh.len(), 30 - 20 - CROWD_HYSTERESIS, "new ones join only past the margin");
+    let was: HashSet<u16> = (21..=30).collect();
+    assert_eq!(crowd_tier(&kept, &was, 20), was, "those already slow stay slow past the cut");
+    // Near ones (within CROWD_NEAR_M) are never slowed, whatever their rank.
+    let close: Vec<(u16, f32)> = (1..=40).map(|i| (i, (i as f32).powi(2))).collect();
+    assert!(crowd_tier(&close, &HashSet::new(), 20).is_empty());
 }
 
 /// A real recording (Larp 1, walking, running, a car) through the server, as B would draw it
@@ -955,7 +1019,7 @@ mod handover {
         for (seed, loss) in [(21, 0.0), (22, 0.10)] {
             let (mut w, ids, car) = setup(Conditions::bad(loss), seed, &[0.0, 10.0]);
             let (ida, idb) = (w.id(ids[0]), w.id(ids[1]));
-            let mut stay = |w: &mut World, ms: u64, a: f32, b: f32| w.run(ms, |w| tick(w, &ids, &[a, b], car, 1.0, &[]));
+            let stay = |w: &mut World, ms: u64, a: f32, b: f32| w.run(ms, |w| tick(w, &ids, &[a, b], car, 1.0, &[]));
             stay(&mut w, 1500, 0.0, 10.0);
             assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)), "seed {seed}");
             w.cl[ids[0]].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
