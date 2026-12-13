@@ -1,0 +1,57 @@
+# vimp-server as a systemd service on Linux, under a user of its own with as little reach as systemd allows.
+# Setup: examples/systemd/README.md.
+[Unit]
+Description=VI:MP server
+Documentation=https://github.com/bcortezf/VI-MP/tree/main/examples/systemd
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=vimp
+Group=vimp
+WorkingDirectory=/srv/vimp
+# server.cfg, resources/, bans.json and kvp/ live in /srv/vimp. Change the port in server.cfg or here.
+ExecStart=/srv/vimp/vimp-server --bind 0.0.0.0:7788 --cfg /srv/vimp/server.cfg
+# "quit" on the console writes KVP before leaving; on stop, systemd sends SIGTERM and VI:MP loses at most the
+# last second of KVP (it is written once a second).
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+# Limits: a runaway resource is already stopped by the server's watchdog; these hold the whole process.
+MemoryMax=2G
+TasksMax=256
+LimitNOFILE=4096
+
+# Reach: it reads its folder and writes bans.json, kvp/ and client-logs/ there; nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/vimp
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# UDP and TCP (the game, info.json, the masterlist's HTTPS through curl) and the local socket for logging.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

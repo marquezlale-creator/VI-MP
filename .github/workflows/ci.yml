@@ -1,0 +1,52 @@
+# Checks every push and pull request on Linux, in a few minutes: the Rust workspace's tests and lints, the client's
+# tests that need no game (tools/client-tests.sh) and that no game data or program is in the repo
+# (tools/check_no_game_data.py). release.yml still builds and publishes on Windows.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests (server, protocol, bot, vimp)
+        run: cargo test --workspace --locked
+      - name: Clippy
+        # Warnings are shown, not yet fatal.
+        run: cargo clippy --workspace --all-targets --locked
+
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Client tests with no game (g++)
+        run: sh tools/client-tests.sh g++
+
+  repo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: No game data or programs
+        run: python3 -I tools/check_no_game_data.py
