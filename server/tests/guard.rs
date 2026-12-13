@@ -418,3 +418,28 @@ fn a_rebind_does_not_take_a_live_session_or_work_without_the_token() {
     core.on_datagram(from(66, 1), &vimp_proto::rebind(token), 10_000 + vimp_proto::REBIND_AFTER_MS);
     assert_eq!(core.player_addr(id), Some(from(66, 1)));
 }
+
+#[test]
+fn pvp_state_changes_reach_the_scripts() {
+    use vimp_server::ScriptIn;
+    let mut core = Core::new(Config::default());
+    let id = welcomed(&mut core, from(30, 1), "Ana");
+    core.step(1000);
+    let pvp = |core: &mut Core| -> Vec<(bool, u8)> {
+        core.take_script_in().into_iter().filter_map(|i| if let ScriptIn::PvpState { passive, team, .. } = i { Some((passive, team)) } else { None }).collect()
+    };
+    assert_eq!(pvp(&mut core), vec![(false, 0)], "told once at first");
+    core.step(1600);
+    assert!(pvp(&mut core).is_empty(), "not again while it is the same");
+    // "/passive" in the chat (the reliable lane: shows chat, then the line).
+    let items = [
+        vimp_proto::blob::split(vimp_proto::blob::KIND_HELLO_CHAT, &[]),
+        vimp_proto::blob::split(vimp_proto::blob::KIND_CHAT, b"/passive"),
+    ];
+    for (seq, it) in items.into_iter().flatten().enumerate() {
+        core.on_datagram(from(30, 1), &Msg::Rel { seq: seq as u32 + 1, item: it }.encode(), 2000);
+    }
+    core.step(2600);
+    assert_eq!(pvp(&mut core), vec![(true, 0)], "{:?}", core.log);
+    let _ = id;
+}

@@ -1047,6 +1047,12 @@ impl Runtime {
         Self::dispatch(&self.host, &self.vms, name, &args, Some(victim), false, None);
     }
 
+    /// Sets a key of a player's state bag from the server (replicated), msgpack `value`: what the server knows of
+    /// the player for scripts (`pvpPassive`, `pvpTeam`).
+    pub fn set_player_state(&mut self, id: u16, key: &str, value: Vec<u8>) {
+        Self::set_state(&self.host, &self.vms, &format!("player:{id}"), key, value, true);
+    }
+
     /// FiveM: playerEnteredScope / playerLeftScope (the player that entered or left, then who they are scoped for).
     pub fn player_scope(&mut self, for_player: u16, other: u16, entered: bool) {
         let name = if entered { "playerEnteredScope" } else { "playerLeftScope" };
@@ -1527,6 +1533,31 @@ mod tests {
         prints(&mut rt);
         rt.player_died(6, None, 0, Some([0.0; 3]), None);
         assert!(!prints(&mut rt).iter().any(|l| l.contains("died")));
+    }
+
+    #[test]
+    fn the_server_sets_what_it_knows_of_a_player_in_its_state_bag() {
+        let root = tmp("pvpstate");
+        let r = res(
+            &root,
+            "hud",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    "AddStateBagChangeHandler('pvpPassive', nil, function(bag, key, value) print(bag .. ' ' .. key .. ' ' .. tostring(value) .. ' team ' .. tostring(Player(5).state.pvpTeam)) end)\n",
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        prints(&mut rt);
+        rt.set_player_state(5, "pvpTeam", vec![3]);
+        rt.set_player_state(5, "pvpPassive", vec![0xc3]);
+        rt.tick();
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("player:5 pvpPassive true team 3")), "{p:#?}");
+        assert!(rt.replicated_state().iter().any(|(b, k, v)| b == "player:5" && k == "pvpPassive" && v == &[0xc3]));
     }
 
     #[test]

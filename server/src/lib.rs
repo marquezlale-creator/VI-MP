@@ -314,6 +314,8 @@ struct Player {
     token: u64,
     /// The files it keeps from earlier visits (KIND_HELLO_CACHE): first 8 bytes of each SHA-256.
     cache: HashSet<u64>,
+    /// Its PvP state as last told to the scripts (passive, team).
+    pvp_told: Option<(bool, u8)>,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -341,6 +343,9 @@ pub enum ScriptIn {
     WeaponDamage { from: u16, target: u16, damage: u16, weapon: u64 },
     /// Another player entered or left `for_player`'s interest range (FiveM: playerEnteredScope / playerLeftScope).
     PlayerScope { for_player: u16, other: u16, entered: bool },
+    /// A player's PvP state changed (passive mode, team): for its state bag, `Player(id).state.pvpPassive` and
+    /// `pvpTeam`, so scripts and HUDs can show it (the idea comes from ReVIved-MP's PvP state broadcast).
+    PvpState { id: u16, passive: bool, team: u8 },
     /// A player died (its HEALTH node): who killed them (the last player whose hit reached them within
     /// KILL_CREDIT_MS), with what (0: their car), and where the victim and the killer were. For the scripts'
     /// baseevents:onPlayerKilled / onPlayerDied (the idea of a server-side death event comes from Sawgrass).
@@ -537,6 +542,8 @@ pub struct Core {
     pub moves_dropped: u64,
     /// When vehicles with no driver were last looked at (VEHICLE_REBALANCE_MS).
     rebalanced_at: u64,
+    /// When each player's PvP state was last looked at.
+    pvp_told_at: u64,
     /// A secret, random per start (the OS's): a CHALLENGE's salt is made of it, the address and the time, so the
     /// server keeps nothing per address until the answer comes (forged addresses fill no table).
     cookie_secret: [u8; 32],
@@ -625,6 +632,7 @@ impl Core {
             guard: guard::Guard::default(),
             moves_dropped: 0,
             rebalanced_at: 0,
+            pvp_told_at: 0,
             cookie_secret: {
                 use std::hash::BuildHasher;
                 let mut s = [0u8; 32];
@@ -1455,6 +1463,7 @@ impl Core {
                 crowd_sent: HashMap::new(),
                 proven: self.proven.remove(&from),
                 cache: HashSet::new(),
+                pvp_told: None,
                 token: {
                     let mut m = self.cookie_secret.to_vec();
                     m.extend_from_slice(b"token");
@@ -2443,6 +2452,25 @@ impl Core {
         }
     }
 
+    /// Twice a second: a player's passive mode or team that changed (a command, or the time leaving passive takes)
+    /// goes to the scripts (ScriptIn::PvpState).
+    fn pvp_step(&mut self, now: u64) {
+        if now.saturating_sub(self.pvp_told_at) < 500 {
+            return;
+        }
+        self.pvp_told_at = now;
+        let ids: Vec<u16> = self.players.keys().copied().collect();
+        for id in ids {
+            let key = self.pvp_key(id);
+            let state = (!self.pvp.is_active(&key, now) && self.pvp.rule != pvp::Rule::Off, self.pvp.team(&key, now));
+            let p = self.players.get_mut(&id).unwrap();
+            if p.pvp_told != Some(state) {
+                p.pvp_told = Some(state);
+                self.script_in.push(ScriptIn::PvpState { id, passive: state.0, team: state.1 });
+            }
+        }
+    }
+
     fn vehicles_step(&mut self, now: u64) {
         self.rebalance_vehicles(now);
         let late: Vec<u16> = self
@@ -2503,6 +2531,7 @@ impl Core {
         self.kicked.retain(|_, k| now < k.until);
         self.connecting_step(now);
         self.vehicles_step(now);
+        self.pvp_step(now);
         self.combat_log(now);
         self.drops_step(now);
         self.sync_log(now);

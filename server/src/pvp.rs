@@ -168,6 +168,11 @@ impl Pvp {
         s
     }
 
+    /// The player's team (0: none).
+    pub fn team(&mut self, key: &str, now: u64) -> u8 {
+        self.state(key, now).team
+    }
+
     /// The player may hurt and be hurt by other players right now.
     pub fn is_active(&mut self, key: &str, now: u64) -> bool {
         self.rule != Rule::Off && !self.state(key, now).passive
