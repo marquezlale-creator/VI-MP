@@ -63,6 +63,9 @@ The debug panel (F11) has a `voice:` line:
   - the players the frame names;
   - with the proximity flag, every player within `range` metres. The server caps the range at 100 m and checks it
     against its own positions.
+    By proximity a listener hears at most its 8 nearest talkers at once (a talker counts for 300 ms after its last
+    frame); a farther one is heard when one of them stops or when it comes nearer than the farthest of them.
+    Channels and named players (radio, phone) are not counted. The idea comes from sixm.
 
   The server also caps each player at 75 frames a second. A player a server script has muted reaches no one.
 - **Playback:** each speaker gets a short buffer against network jitter. Playback starts after 60 ms of voice. A lost

@@ -73,6 +73,12 @@ pub const CHAT_BURST: usize = 5;
 pub const CHAT_WINDOW_MS: u64 = 5_000;
 /// Voice: the farthest a VF_PROXIMITY frame reaches, whatever the speaker asks (metres).
 pub const MAX_VOICE_RANGE: f32 = 100.0;
+/// Voice: a listener hears by proximity at most this many talkers at once, the nearest (a crowd of 30 talking was 30
+/// streams to decode and mix in every game near it). Channels and targeted voice (radio, phone) are not counted.
+/// Idea from sixm.
+pub const MAX_PROXIMITY_TALKERS: usize = 8;
+/// Voice: a talker counts as talking to a listener for this long after its last frame reached them.
+pub const TALKER_HOLD_MS: u64 = 300;
 /// Voice: frames a player may send in one second (50 is 20 ms frames; the rest is slack).
 pub const MAX_VOICE_PER_S: u32 = 75;
 /// Voice: how often a speaker is told what became of its frames (VOICE_ACK), in milliseconds.
@@ -244,6 +250,8 @@ struct Player {
     voice_muted: bool,
     /// When this player was last told what became of its voice (VOICE_ACK).
     voice_ack_at: u64,
+    /// The talkers it hears by proximity now: talker -> (when their last frame reached it, how far they were).
+    voice_heard: HashMap<u16, (u64, f32)>,
     /// What goes after `license:` in its identifiers, if its HELLO had an install's key.
     license: Option<String>,
     /// It said it takes vehicles handed over and asks for seats (HELLO_VEHICLES): it is sent KIND_OWNER and
@@ -1140,22 +1148,41 @@ impl Core {
         let range = range.clamp(0.0, MAX_VOICE_RANGE);
         let here = self.player_pos(id);
         let mut to = Vec::new();
+        let mut near_only = Vec::new();
         for (&rid, r) in &self.players {
             if rid == id {
                 continue;
             }
             let by_channel = channels.iter().any(|&c| c != 0 && (r.voice_channel == c || r.voice_listens.contains(&c)));
-            let near = flags & VF_PROXIMITY != 0
-                && match (here, self.player_pos(rid)) {
-                    (Some(a), Some(b)) => {
-                        let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-                        d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= range * range
-                    }
-                    _ => false,
-                };
-            if by_channel || players.contains(&rid) || near {
+            let dist = match (here, self.player_pos(rid)) {
+                (Some(a), Some(b)) if flags & VF_PROXIMITY != 0 => {
+                    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                    Some((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()).filter(|&d| d <= range)
+                }
+                _ => None,
+            };
+            if by_channel || players.contains(&rid) {
                 to.push(r.addr);
+            } else if let Some(d) = dist {
+                near_only.push((rid, d));
             }
+        }
+        // By proximity, each listener hears its nearest MAX_PROXIMITY_TALKERS: a farther talker waits until one of
+        // them stops (or comes nearer than the farthest of them).
+        for (rid, d) in near_only {
+            let r = self.players.get_mut(&rid).unwrap();
+            r.voice_heard.retain(|_, h| now.saturating_sub(h.0) <= TALKER_HOLD_MS);
+            if !r.voice_heard.contains_key(&id) && r.voice_heard.len() >= MAX_PROXIMITY_TALKERS {
+                let far = r.voice_heard.iter().max_by(|a, b| a.1 .1.total_cmp(&b.1 .1)).map(|(&t, h)| (t, h.1));
+                match far {
+                    Some((t, fd)) if d < fd => {
+                        r.voice_heard.remove(&t);
+                    }
+                    _ => continue,
+                }
+            }
+            r.voice_heard.insert(id, (now, d));
+            to.push(r.addr);
         }
         let heard_by = to.len().min(u16::MAX as usize) as u16;
         let m = Msg::VoiceFrom { from: id, seq, range, data }.encode();
@@ -1268,6 +1295,7 @@ impl Core {
                 voice_window: (0, 0),
                 voice_muted: false,
                 voice_ack_at: 0,
+                voice_heard: HashMap::new(),
                 license,
                 vehicles: false,
                 session,

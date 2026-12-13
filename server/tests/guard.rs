@@ -146,3 +146,61 @@ fn names_are_cleaned_and_never_shared() {
     names.sort();
     assert_eq!(names, vec!["Ana (3)#3", "Ana#1", "ana (2)#2"]);
 }
+
+#[test]
+fn a_listener_hears_by_proximity_only_its_nearest_talkers() {
+    use vimp_proto::VF_PROXIMITY;
+    use vimp_server::MAX_PROXIMITY_TALKERS;
+    let mut core = Core::new(Config::default());
+    let listener = welcomed(&mut core, from(100, 1), "Lia");
+    core.on_datagram(from(100, 1), &Msg::Move { net: listener, seq: 1, t: 1, pose: pose_at(0.0) }.encode(), 1);
+    // Twelve talkers, 1 to 12 metres away.
+    let talkers: Vec<(u16, SocketAddr)> = (1..=12u8)
+        .map(|i| {
+            let at = from(i, 1);
+            let id = welcomed(&mut core, at, &format!("T{i}"));
+            core.on_datagram(at, &Msg::Move { net: id, seq: 1, t: 1, pose: pose_at(i as f32) }.encode(), 1);
+            (id, at)
+        })
+        .collect();
+    core.take_out();
+    let frame = |seq| Msg::Voice { seq, flags: VF_PROXIMITY, range: 30.0, channels: vec![], players: vec![], data: vec![0xFC; 20] }.encode();
+    let heard = |core: &mut Core| -> Vec<u16> {
+        let mut v: Vec<u16> = core
+            .take_out()
+            .iter()
+            .filter(|o| o.0 == from(100, 1))
+            .filter_map(|o| match Msg::decode(&o.1) {
+                Some(Msg::VoiceFrom { from, .. }) => Some(from),
+                _ => None,
+            })
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    // All talk at once, farthest first: the listener ends up hearing the nearest eight.
+    let mut now = 1000;
+    for round in 0..5u16 {
+        for &(_, at) in talkers.iter().rev() {
+            core.on_datagram(at, &frame(round), now);
+        }
+        now += 20;
+    }
+    core.take_out();
+    for &(_, at) in talkers.iter().rev() {
+        core.on_datagram(at, &frame(9), now);
+    }
+    let want: Vec<u16> = talkers[..MAX_PROXIMITY_TALKERS].iter().map(|t| t.0).collect();
+    assert_eq!(heard(&mut core), want);
+    // The nearest stop talking: once their hold is over, the farther ones are heard.
+    now += vimp_server::TALKER_HOLD_MS + 50;
+    for &(_, at) in &talkers[4..] {
+        core.on_datagram(at, &frame(10), now);
+    }
+    assert_eq!(heard(&mut core), talkers[4..].iter().map(|t| t.0).collect::<Vec<_>>());
+    // Targeted voice (a radio, a phone) always arrives, whatever the count.
+    let (far_id, far_at) = talkers[11];
+    core.on_datagram(far_at, &Msg::Voice { seq: 11, flags: 0, range: 0.0, channels: vec![], players: vec![listener], data: vec![1; 20] }.encode(), now + 1);
+    assert_eq!(heard(&mut core), vec![far_id]);
+}
