@@ -2381,6 +2381,11 @@ impl Core {
         self.create_script_entity(net, ENTITY_PED, model, pos, heading, bucket)
     }
 
+    /// An object a server script made (CreateObject): it stays where it was made, every game near shows it still.
+    pub fn create_script_object(&mut self, net: u16, model: u64, pos: [f32; 3], heading: f32, bucket: i32) -> bool {
+        self.create_script_entity(net, vimp_proto::ENTITY_OBJECT, model, pos, heading, bucket)
+    }
+
     fn create_script_entity(&mut self, net: u16, kind: u8, model: u64, pos: [f32; 3], heading: f32, bucket: i32) -> bool {
         if !(SCRIPT_ID_FIRST..deferral::TEMP_IDS).contains(&net) || self.entities.contains_key(&net) || !pos.iter().all(|c| c.is_finite()) {
             return false;
@@ -2393,7 +2398,11 @@ impl Core {
         e.scripted = true;
         e.bucket = bucket;
         self.entities.insert(net, e);
-        let what = if kind == ENTITY_PED { "person" } else { "vehicle" };
+        let what = match kind {
+            ENTITY_PED => "person",
+            vimp_proto::ENTITY_OBJECT => "object",
+            _ => "vehicle",
+        };
         self.log.push(format!("{what} {net}: made by a script (model 0x{model:016X}) at {:.1} {:.1} {:.1}", pos[0], pos[1], pos[2]));
         true
     }

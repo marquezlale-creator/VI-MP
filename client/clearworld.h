@@ -108,7 +108,7 @@ std::unordered_set<uintptr_t> keptPointers(Ped me, int& n, std::unordered_set<ui
     mineNow = false;
     for (auto& [id, rm] : g_remotes) {
         if (!rm.spawned) continue;
-        if (rm.kind == ENTITY_VEHICLE) add(rm.ped);
+        if (rm.kind == ENTITY_VEHICLE || rm.kind == ENTITY_OBJECT) add(rm.ped);
         else addWithCar(rm.ped);
     }
     n = static_cast<int>(keep.size());

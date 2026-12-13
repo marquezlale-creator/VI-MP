@@ -113,6 +113,8 @@ pub const ENTITY_VEHICLE: u8 = 2;
 pub const ENTITY_PED: u8 = 3;
 /// In a CLAIM only: a vehicle of the game's own traffic, shared by a population host (it becomes an ENTITY_VEHICLE).
 pub const ENTITY_TRAFFIC: u8 = 4;
+/// An object (a prop) a server script made (CreateObject): the server keeps it; every game near shows it still.
+pub const ENTITY_OBJECT: u8 = 5;
 
 // Node kinds (the state of an entity that changes now and then).
 /// The player's name (UTF-8, at most 32 bytes).

@@ -56,9 +56,9 @@ pub enum Out {
     PlayerBucket { id: u16, bucket: i32 },
     /// SetEntityRoutingBucket (network id).
     EntityBucket { net: u16, bucket: i32 },
-    /// CreateVehicle (or CreatePed, `ped`) on the server: an entity with this (script) network id, model key, place
-    /// and heading.
-    CreateVehicle { net: u16, model: u64, pos: [f32; 3], heading: f32, ped: bool },
+    /// CreateVehicle, CreatePed or CreateObject on the server: an entity of `kind` (ENTITY_VEHICLE, ENTITY_PED or
+    /// ENTITY_OBJECT) with this (script) network id, model key, place and heading.
+    CreateVehicle { net: u16, model: u64, pos: [f32; 3], heading: f32, kind: u8 },
     /// DeleteEntity of an entity a script made (or its resource stopped).
     DeleteEntity { net: u16 },
     /// `start`, `stop`, `restart`, `ensure` or `refresh` (`name` is None for refresh), already
@@ -407,7 +407,11 @@ impl Runtime {
         let (h, r) = (host.clone(), res.clone());
         t.set(
             "create_vehicle",
-            lua.create_function(move |_, (model, x, y, z, heading, ped): (Value, f32, f32, f32, f32, Option<bool>)| {
+            lua.create_function(move |_, (model, x, y, z, heading, kind): (Value, f32, f32, f32, f32, Option<u8>)| {
+                let kind = match kind {
+                    Some(k) if k == vimp_proto::ENTITY_PED || k == vimp_proto::ENTITY_OBJECT => k,
+                    _ => vimp_proto::ENTITY_VEHICLE,
+                };
                 let model = match model {
                     Value::String(s) => vimp_proto::model::model_key(&s.to_string_lossy()),
                     Value::Integer(i) => i as u64,
@@ -431,7 +435,7 @@ impl Runtime {
                 }
                 let Some(net) = net else { return Ok(0) };
                 h.made.insert(net, r.clone());
-                h.out.push(Out::CreateVehicle { net, model, pos: [x, y, z], heading, ped: ped.unwrap_or(false) });
+                h.out.push(Out::CreateVehicle { net, model, pos: [x, y, z], heading, kind });
                 Ok(net as i64)
             })?,
         )?;
@@ -1966,16 +1970,17 @@ mod tests {
     }
 
     #[test]
-    fn server_scripts_make_people() {
+    fn server_scripts_make_people_and_objects() {
         let root = tmp("mkped");
-        let r = res(&root, "npcs", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "local p = CreatePed(4, 'a_m_m_aa_bigshot_beachpop_mixed_high_00', vector3(1.0, 2.0, 3.0), 45.0)\nRegisterNetEvent('rm', function() DeletePed(p) end)\n")]);
+        let r = res(&root, "npcs", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "local p = CreatePed(4, 'a_m_m_aa_bigshot_beachpop_mixed_high_00', vector3(1.0, 2.0, 3.0), 45.0)\nlocal o = CreateObject('prop_bench_01a', 7.0, 8.0, 9.0, true, true, false)\nRegisterNetEvent('rm', function() DeletePed(p) end)\n")]);
         let mut rt = Runtime::new(HashMap::new());
         rt.start(&r).unwrap();
         let out = rt.take_out();
-        let made: Vec<(u16, [f32; 3], f32, bool)> =
-            out.iter().filter_map(|o| if let Out::CreateVehicle { net, pos, heading, ped, .. } = o { Some((*net, *pos, *heading, *ped)) } else { None }).collect();
-        assert_eq!(made.len(), 1, "{out:?}");
-        assert_eq!((made[0].1, made[0].2, made[0].3), ([1.0, 2.0, 3.0], 45.0, true));
+        let made: Vec<(u16, [f32; 3], f32, u8)> =
+            out.iter().filter_map(|o| if let Out::CreateVehicle { net, pos, heading, kind, .. } = o { Some((*net, *pos, *heading, *kind)) } else { None }).collect();
+        assert_eq!(made.len(), 2, "{out:?}");
+        assert_eq!((made[0].1, made[0].2, made[0].3), ([1.0, 2.0, 3.0], 45.0, vimp_proto::ENTITY_PED));
+        assert_eq!((made[1].1, made[1].3), ([7.0, 8.0, 9.0], vimp_proto::ENTITY_OBJECT), "CreateObject");
         rt.net_event(1, "rm", &luaval_args(""));
         assert!(rt.take_out().iter().any(|o| matches!(o, Out::DeleteEntity { net } if *net == made[0].0)));
     }

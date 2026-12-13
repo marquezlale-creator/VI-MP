@@ -2559,6 +2559,8 @@ void deletePed(Remote& rm) {
         if (rm.kind == ENTITY_VEHICLE) {
             newcars::beforeDelete(rm.ped);
             vh::invoke<void>(0x73B58F071DF56F62ull, reinterpret_cast<Any>(&ref));  // DELETE_VEHICLE
+        } else if (rm.kind == ENTITY_OBJECT) {
+            vh::invoke<void>(0x78DD3D9C6CE6EBD9ull, reinterpret_cast<Any>(&ref));  // DELETE_OBJECT
         }
         else PED::DELETE_PED(reinterpret_cast<Any>(&ref));
         if (ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
@@ -2611,7 +2613,7 @@ void clearForCopy(uint16_t id, const float at[3]) {
     // spot) does not count: it is why the spot is cleared.
     for (auto& [oid, o] : g_remotes) {
         if (oid == id || !o.spawned || !ENTITY::DOES_ENTITY_EXIST(o.ped)) continue;
-        if (o.kind == ENTITY_PLAYER && o.vehNet == id) continue;
+        if ((o.kind == ENTITY_PLAYER || o.kind == ENTITY_PED) && o.vehNet == id) continue;
         Vector3 c = ENTITY::GET_ENTITY_COORDS(o.ped, FALSE);
         float ox = c.x - at[0], oy = c.y - at[1], oz = c.z - at[2];
         if (std::sqrt(ox * ox + oy * oy + oz * oz) < g_cfg.carClear + 3.0f) {
@@ -2645,7 +2647,8 @@ const char* spotTaken(uint16_t id, const float at[3]) {
         if (ENTITY::DOES_ENTITY_EXIST(mv.veh) && near3(ENTITY::GET_ENTITY_COORDS(mv.veh, FALSE))) return "our own car is there";
     for (auto& [oid, o] : g_remotes) {
         if (oid == id || !o.spawned || !ENTITY::DOES_ENTITY_EXIST(o.ped)) continue;
-        if (o.kind == ENTITY_PLAYER && o.vehNet == id) continue;
+        if ((o.kind == ENTITY_PLAYER || o.kind == ENTITY_PED) && o.vehNet == id) continue;
+        if (o.kind == ENTITY_OBJECT) continue;  // a prop: the car comes anyway
         if (near3(ENTITY::GET_ENTITY_COORDS(o.ped, FALSE))) return o.kind == ENTITY_VEHICLE ? "another car is there" : "a player stands there";
     }
     return nullptr;
@@ -2720,6 +2723,7 @@ struct SpawnJob {
     uint16_t id = 0;
     uint64_t firstSeen = 0;   // the remote it is for
     bool vehicle = false, fallback = false;
+    bool object = false;      // an object (CreateObject on the server), not a ped
     uint64_t model = 0;
     Vector3 pos{};
     float heading = 0;
@@ -2756,8 +2760,10 @@ void spawnJobStep() {
     g_job.state = 2;
     Entity e{};
     char what[48];
-    snprintf(what, sizeof what, "%s %u", g_job.vehicle ? "vehicle" : "player", g_job.id);
+    snprintf(what, sizeof what, "%s %u", g_job.vehicle ? "vehicle" : g_job.object ? "object" : "player", g_job.id);
     if (!waitModel(g_job.model, what)) g_job.ok = FALSE;
+    else if (g_job.object)
+        g_job.ok = spawnObject(g_job.model, g_job.pos, &e);
     else
         g_job.ok = g_job.vehicle ? spawnVehicle(g_job.model, g_job.pos, g_job.heading, &e)
                                  : spawnPed(g_job.model, g_job.pos, g_job.heading, &e);
@@ -3289,10 +3295,43 @@ void applyWeapon(uint16_t id, Remote& rm) {
 // At most one creation per frame: spawnPed waits a few frames itself.
 namespace csync { void tame(uint16_t id, Remote& rm); }  // combatsync.h
 
+// An object a server script made (CreateObject): made once at its pose (spawnObject), turned, frozen; it never moves.
+bool trySpawnObject(uint16_t id, Remote& rm, uint64_t now) {
+    SpawnJob got;
+    if (!spawnResult(id, rm, got)) {
+        if (now < rm.nextSpawnTry || g_job.state || !rm.haveInfo || !rm.model) return false;
+        Pose p;
+        if (!poseAt(rm, renderTime(rm, now), p)) return false;
+        askSpawn(id, rm, false, rm.model, p.pos, p.heading, false, now);
+        g_job.object = true;
+        setState(id, rm, "creating", now);
+        return true;
+    }
+    if (!got.ok || !got.out.valid()) {
+        ++rm.spawnFails;
+        rm.nextSpawnTry = got.done + (rm.spawnFails >= 4 ? 30000 : 5000);
+        logf("object %u: spawnObject 0x%016llX failed (try %d)", id, (unsigned long long)got.model, rm.spawnFails);
+        setState(id, rm, "failed", got.done);
+        return true;
+    }
+    rm.ped = got.out;
+    rm.spawned = true;
+    rm.spawnedModel = got.model;
+    rm.spawnFails = 0;
+    ENTITY::SET_ENTITY_AS_MISSION_ENTITY(rm.ped, TRUE, TRUE);
+    ENTITY::SET_ENTITY_HEADING(rm.ped, got.heading);
+    vh::invoke<void>(0x294E68AB82610485ull, rm.ped, TRUE);  // FREEZE_ENTITY_POSITION
+    setState(id, rm, "made", got.done);
+    logf("object %u: 0x%016llX made in %llu ms", id, (unsigned long long)got.model, (unsigned long long)(got.done - got.asked));
+    return true;
+}
+
 bool trySpawn(uint16_t id, Remote& rm, uint64_t now) {
     if (rm.spawned) return false;
     if (rm.kind == ENTITY_VEHICLE) return now >= rm.nextSpawnTry || g_job.id == id ? trySpawnVehicle(id, rm, now) : false;
-    if (rm.kind != ENTITY_PLAYER) return false;
+    if (rm.kind == ENTITY_OBJECT) return trySpawnObject(id, rm, now);
+    // A player's copy, and a person's (a population host's, or one a server script made): made the same way.
+    if (rm.kind != ENTITY_PLAYER && rm.kind != ENTITY_PED) return false;
     SpawnJob got;
     if (!spawnResult(id, rm, got)) {
         if (now < rm.nextSpawnTry || g_job.state) return false;  // one being made: one at a time
@@ -6191,6 +6230,7 @@ void tickBody() {
                 if (!spawnedOne) spawnedOne = trySpawn(id, rm, now);
                 continue;
             }
+            if (rm.kind == ENTITY_OBJECT) continue;  // made where it stays
             drive(id, rm, nowMs());
         }
     }

@@ -555,6 +555,12 @@ the game use the client's existing car machinery.
 
 `CreatePed(pedType, model, x, y, z, heading)` makes a person the same way (`DeletePed`/`DeleteEntity` removes it,
 `GetAllPeds` lists it): it stands where it was made, everyone near sees a copy (as of a player, `ENTITY_PED`), and no
-player's game drives it (a shopkeeper, a guard). Objects (`CreateObject`) are not done: the client has no copy of
-objects yet.
+player's game drives it (a shopkeeper, a guard).
+
+`CreateObject(model, x, y, z, ...)` (and `CreateObjectNoOffset`) makes an object (`ENTITY_OBJECT`): every game near
+makes it once with ViceHook's `spawnObject`, frozen where it was made; `DeleteObject`/`DeleteEntity` removes it,
+`GetAllObjects` lists it, `GetEntityType` says 3. Its heading is not sent yet (it faces north).
+
+Copies of people (`ENTITY_PED`: these, and a population host's) are made the way players' copies are; before this
+change the client made copies of players only.
 

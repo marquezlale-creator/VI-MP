@@ -421,10 +421,14 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                         log(&format!("SetPlayerRoutingBucket: no player {id}"));
                     }
                 }
-                Out::CreateVehicle { net, model, pos, heading, ped } => {
-                    let made = if ped { core.create_script_ped(net, model, pos, heading, 0) } else { core.create_script_vehicle(net, model, pos, heading, 0) };
+                Out::CreateVehicle { net, model, pos, heading, kind } => {
+                    let (made, what) = match kind {
+                        vimp_proto::ENTITY_PED => (core.create_script_ped(net, model, pos, heading, 0), "CreatePed"),
+                        vimp_proto::ENTITY_OBJECT => (core.create_script_object(net, model, pos, heading, 0), "CreateObject"),
+                        _ => (core.create_script_vehicle(net, model, pos, heading, 0), "CreateVehicle"),
+                    };
                     if !made {
-                        log(&format!("{}: id {net} could not be made", if ped { "CreatePed" } else { "CreateVehicle" }));
+                        log(&format!("{what}: id {net} could not be made"));
                     }
                 }
                 Out::DeleteEntity { net } => {

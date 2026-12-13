@@ -318,16 +318,31 @@ if IS_SERVER then
 	-- everyone near sees it standing there; no player's game drives it. The model as for CreateVehicle.
 	function CreatePed(_, model, x, y, z, heading)
 		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading = x.x, x.y, x.z, y end
-		return host.create_vehicle(model, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0, true)
+		return host.create_vehicle(model, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0, 3)
 	end
+	-- An object (a prop) made by the server (FiveM's CreateObject(model, x, y, z, isNetwork, netMissionEntity,
+	-- doorFlag)): every game near shows it, still, where it was made. SetEntityHeading is not sent: it faces north.
+	function CreateObject(model, x, y, z)
+		if type(x) == 'table' or type(x) == 'vector3' then x, y, z = x.x, x.y, x.z end
+		return host.create_vehicle(model, x + 0.0, y + 0.0, z + 0.0, 0.0, 5)
+	end
+	CreateObjectNoOffset = CreateObject
 	function DeleteEntity(ent) host.delete_made(tonumber(ent) or 0) end
 	DeletePed = DeleteEntity
+	DeleteObject = DeleteEntity
+	function GetAllObjects()
+		local r = {}
+		for _, net in ipairs(host.entity_nets()) do
+			if host.entity_kind(net) == 5 then r[#r + 1] = net end
+		end
+		return r
+	end
 	DeleteVehicle = DeleteEntity
 	function GetModelKey(name) return host.model_key(tostring(name)) end
 	-- FiveM: 0 none, 1 ped, 2 vehicle, 3 object. A player's entity and other peds are peds.
 	function GetEntityType(ent)
 		local k = host.entity_kind(tonumber(ent) or 0)
-		if k == 1 or k == 3 then return 1 elseif k == 2 then return 2 end
+		if k == 1 or k == 3 then return 1 elseif k == 2 then return 2 elseif k == 5 then return 3 end
 		return 0
 	end
 	function GetAllVehicles()

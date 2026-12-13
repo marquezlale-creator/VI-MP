@@ -120,7 +120,7 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    `vimp-masterlist`, the list service now in this repository, checks them (`--require-signed` takes no other);
    the masterlist at masterlist.vimp.app has to run it. Signed updates are ready and off until the owners make a release key
    (`docs/UPDATES.md`).
-5. **Server-made objects**: vehicles and people are done (`CreateVehicle`, `CreatePed` on the server,
-   FIVEM-COMPAT.md); objects need a copy of objects in the client, which the game has to test.
+5. **Server-made entities**: done for vehicles, people and objects (`CreateVehicle`, `CreatePed`, `CreateObject`,
+   FIVEM-COMPAT.md); the copies in the game are made with ViceHook's spawn functions and need trying in the game.
 6. **Client gameplay** that only the game can test: races and language
    packs for the launcher.
