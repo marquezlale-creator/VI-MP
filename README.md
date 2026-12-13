@@ -128,7 +128,9 @@ The host runs `vimp-server --bind 0.0.0.0:7788` and opens UDP 7788 in their fire
 Behind a home router, `set sv_upnp 1` in `server.cfg` (or the convar `sv_upnp` = `1` in the window's Host server
 screen) asks the router to forward the port itself (UPnP) and renews it every 50 minutes; the server window says the
 address players reach, or that the router's own outside address is shared (double NAT, CGNAT) and a forward there
-cannot help. The router must have UPnP on.
+cannot help. The router must have UPnP on. With the forward made, the server window also gives a **join code** (`6B01R-GA7KC`): the
+address in 10 characters, to read out to friends; `vimp play 6B01R-GA7KC` joins it, and `vimp code <ip:port>` makes one
+by hand.
 
 To run it on a server or a hosting panel instead, see [`examples/`](examples/) (Pterodactyl so far).
 

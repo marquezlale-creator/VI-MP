@@ -50,7 +50,10 @@ pub enum Status {
 impl std::fmt::Display for Status {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Status::Mapped(a) => write!(f, "forwarded: players reach this server at {a}"),
+            Status::Mapped(a) => match a {
+                SocketAddr::V4(v4) => write!(f, "forwarded: players reach this server at {a} (join code {})", vimp_proto::joincode::encode(*v4)),
+                SocketAddr::V6(_) => write!(f, "forwarded: players reach this server at {a}"),
+            },
             Status::DoubleNat(ip) => write!(
                 f,
                 "forwarded on the router, but its outside address {ip} is private or shared (double NAT or CGNAT): \

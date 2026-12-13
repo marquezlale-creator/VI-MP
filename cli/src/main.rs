@@ -43,7 +43,8 @@ vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
 
   vimp                                   the window: servers on this PC, the network and saved ones
   vimp servers [--json] [--timeout ms]   saved servers, with name, players, ping, tags; --best: the one to join now
-  vimp servers add <name> <host[:port]>
+  vimp servers add <name> <host[:port]|code>
+  vimp code <ip[:port]>|<code>          a join code for an address (7ZK3M-9QD2H), or the address of one
   vimp servers remove <name>
   vimp info <host[:port]> [--json]       ask one server
   vimp install [--larp DIR]              copy ViceHook.dll, vimp.asi (and vimp.ini once) into the layer's mods,
@@ -655,6 +656,10 @@ fn cmd_status(ctx: &Ctx, a: &mut Args) -> ExitCode {
 // ---- servers ------------------------------------------------------------------------------------
 
 fn resolve(addr: &str) -> Option<SocketAddr> {
+    // A join code ("7ZK3M-9QD2H") is an address.
+    if let Some(a) = vimp_proto::joincode::decode(addr) {
+        return Some(SocketAddr::V4(a));
+    }
     let a = if addr.contains(':') { addr.to_string() } else { format!("{addr}:{DEFAULT_PORT}") };
     a.to_socket_addrs().ok()?.find(|s| s.is_ipv4())
 }
@@ -872,6 +877,9 @@ fn server_address(ctx: &Ctx, given: Option<String>) -> String {
     let s = given.or_else(|| ctx.get("server")).unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}"));
     if let Some((_, v)) = ctx.cfg.pairs("servers").into_iter().find(|(k, _)| k.eq_ignore_ascii_case(&s)) {
         return v;
+    }
+    if let Some(a) = vimp_proto::joincode::decode(&s) {
+        return a.to_string();
     }
     if s.contains(':') {
         s
@@ -1635,6 +1643,22 @@ fn main() -> ExitCode {
         "install" => cmd_install(&ctx, &mut a),
         "remove" | "uninstall" => cmd_remove(&ctx, &mut a),
         "status" => cmd_status(&ctx, &mut a),
+        // A join code for an address (and the address of a code): what a host reads out to friends.
+        "code" => {
+            let Some(x) = a.next() else { return fail("usage: vimp code <ip[:port]> | <code>") };
+            a.done();
+            if let Some(addr) = vimp_proto::joincode::decode(&x) {
+                println!("{addr}");
+                return ExitCode::SUCCESS;
+            }
+            match resolve(&x) {
+                Some(SocketAddr::V4(v4)) => {
+                    println!("{}", vimp_proto::joincode::encode(v4));
+                    ExitCode::SUCCESS
+                }
+                _ => fail(format!("{x}: not an IPv4 address (a join code holds one)")),
+            }
+        }
         "play" | "connect" => cmd_play(&ctx, &mut a),
         // Started by `vimp play` to take the client out after the game; not for people.
         "mods-guard" => cmd_mods_guard(&mut a),

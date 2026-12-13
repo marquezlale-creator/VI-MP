@@ -21,6 +21,7 @@ pub mod latent;
 pub mod rec;
 pub mod sim;
 pub mod sha256;
+pub mod joincode;
 mod timeline;
 pub use timeline::Timeline;
 
