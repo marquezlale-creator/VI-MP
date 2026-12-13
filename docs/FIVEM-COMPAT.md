@@ -159,7 +159,11 @@ pieces at a rate, `docs/PROTOCOL.md`), the limits on events from clients (`netEv
 **Needs research.** `gameEventTriggered` and the `CEventNetwork...` events (damage, death, entering a vehicle) come
 from GTA V's network event system. In GTA VI the equivalent has to be found, or emulated by comparing state every
 frame. The `baseevents` resource (`baseevents:onPlayerDied`, `enteredVehicle`) is pure Lua over natives and will
-work as soon as those natives exist.
+work as soon as those natives exist. **Done on the server (no resource needed):** when a player's game says they died, the server
+dispatches `baseevents:onPlayerKilled(killerId, { weaponhash, killertype, killerinveh, killervehseat, killervehname,
+killerpos })` (the killer is the last player whose hit reached them within 10 s) or `baseevents:onPlayerDied(-1,
+{ x, y, z })`, with `source` the victim, so kill feeds, bounties and stats work. `vimp_baseevents 0` turns it off; it
+is skipped while a resource named `baseevents` runs, so its client scripts do not count a death twice.
 
 ## 3. Exports
 
@@ -342,7 +346,7 @@ the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also th
   from `cfx-server-data`. Their licence has to be checked. Several resources require them as a dependency
   (`spawnmanager` above all), so VI:MP needs its own versions. VI:MP now ships `sessionmanager`, `spawnmanager`
   and `hardcap`, adapted from vimp (gecko-vimp), GPL-3.0-or-later (`docs/RESOURCES.md`); `chat` is part of VI:MP.
-  `mapmanager` and `baseevents` are missing.
+  `mapmanager` is missing; `baseevents`' server events are sent by the server itself (section 2).
 
 **Decided (2026-12-10).** `GetGameName()` answers `fivem`, as in FiveM, so that resources that check it run
 unchanged. `IsVimp()` answers `true` for those who want to tell the difference.

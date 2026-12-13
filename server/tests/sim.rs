@@ -2004,6 +2004,20 @@ mod pvp {
             let want = vec!["Ana killed Beto".to_string(), "Beto died".into(), "Beto ran over Ana".into()];
             assert_eq!(deaths(&w.cl[a]), want, "seed {seed}: Ana's chat");
             assert_eq!(deaths(&w.cl[b]), want, "seed {seed}: Beto's chat");
+            // The scripts are told too (baseevents): who died, who killed them, with what.
+            let died: Vec<(u16, Option<u16>, u64)> = w
+                .core
+                .take_script_in()
+                .into_iter()
+                .filter_map(|i| match i {
+                    vimp_server::ScriptIn::Died { victim, killer, weapon, pos, .. } => {
+                        assert!(pos.is_some(), "where the victim was");
+                        Some((victim, killer, weapon))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(died, vec![(idb, Some(ida), PISTOL), (idb, None, 0), (ida, Some(idb), 0)], "seed {seed}");
         }
         // A hit too long before the death is no kill; with vimp_death_messages off, no line at all.
         let (mut w, a, b) = two(Config::default(), 0.0, 3);

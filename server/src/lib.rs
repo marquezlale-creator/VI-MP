@@ -300,6 +300,10 @@ pub enum ScriptIn {
     WeaponDamage { from: u16, target: u16, damage: u16, weapon: u64 },
     /// Another player entered or left `for_player`'s interest range (FiveM: playerEnteredScope / playerLeftScope).
     PlayerScope { for_player: u16, other: u16, entered: bool },
+    /// A player died (its HEALTH node): who killed them (the last player whose hit reached them within
+    /// KILL_CREDIT_MS), with what (0: their car), and where the victim and the killer were. For the scripts'
+    /// baseevents:onPlayerKilled / onPlayerDied (the idea of a server-side death event comes from Sawgrass).
+    Died { victim: u16, killer: Option<u16>, weapon: u64, pos: Option<[f32; 3]>, killer_pos: Option<[f32; 3]> },
 }
 
 /// One file each client gets: (resource, path, bytes).
@@ -1668,6 +1672,14 @@ impl Core {
         }
         let victim = p.name.clone();
         let by = p.last_hurt.take().filter(|&(k, at, _)| k != id && now.saturating_sub(at) <= KILL_CREDIT_MS);
+        let killer = by.map(|b| b.0).filter(|k| self.players.contains_key(k));
+        self.script_in.push(ScriptIn::Died {
+            victim: id,
+            killer,
+            weapon: by.map_or(0, |b| b.2),
+            pos: self.player_pos(id),
+            killer_pos: killer.and_then(|k| self.player_pos(k)),
+        });
         let line = match by.and_then(|(k, _, w)| self.players.get(&k).map(|kp| (kp.name.clone(), w))) {
             Some((killer, 0)) => format!("{killer} ran over {victim}"),
             Some((killer, _)) => format!("{killer} killed {victim}"),

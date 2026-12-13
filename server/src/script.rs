@@ -1015,6 +1015,22 @@ impl Runtime {
         self.host.lock().unwrap().was_canceled
     }
 
+    /// A player died: FiveM's baseevents, on the server, with `source` the victim. Killed by a player:
+    /// `baseevents:onPlayerKilled(killerId, { weaponhash, killertype, killerinveh, killervehseat, killervehname,
+    /// killerpos })`; else `baseevents:onPlayerDied(killerType, { x, y, z })` with killerType -1. Off with
+    /// `vimp_baseevents 0`, and while a resource named `baseevents` runs (its client scripts send the same).
+    pub fn player_died(&mut self, victim: u16, killer: Option<u16>, weapon: u64, pos: Option<[f32; 3]>, killer_pos: Option<[f32; 3]>) {
+        let on = self.convar("vimp_baseevents").is_none_or(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"));
+        if !on || self.is_started("baseevents") {
+            return;
+        }
+        let (name, args) = match killer {
+            Some(k) => ("baseevents:onPlayerKilled", killed_args(k, weapon, killer_pos.unwrap_or_default())),
+            None => ("baseevents:onPlayerDied", died_args(pos.unwrap_or_default())),
+        };
+        Self::dispatch(&self.host, &self.vms, name, &args, Some(victim), false, None);
+    }
+
     /// FiveM: playerEnteredScope / playerLeftScope (the player that entered or left, then who they are scoped for).
     pub fn player_scope(&mut self, for_player: u16, other: u16, entered: bool) {
         let name = if entered { "playerEnteredScope" } else { "playerLeftScope" };
@@ -1116,6 +1132,65 @@ fn chat_lines(lua: &Lua, packed: &[u8]) -> Vec<String> {
 /// One string argument, packed as an argument list.
 /// msgpack of [sender, {damageType = 3, hitGlobalId = target, hitGlobalIds = {target}, weaponDamage = damage,
 /// weaponType = weapon, willKill = false}]: FiveM's weaponDamageEvent arguments, with the fields VI:MP has.
+/// msgpack, by hand: a positive integer.
+fn mp_uint(v: u64, out: &mut Vec<u8>) {
+    if v < 128 {
+        out.push(v as u8);
+    } else if v <= u16::MAX as u64 {
+        out.push(0xcd);
+        out.extend_from_slice(&(v as u16).to_be_bytes());
+    } else if v <= u32::MAX as u64 {
+        out.push(0xce);
+        out.extend_from_slice(&(v as u32).to_be_bytes());
+    } else {
+        out.push(0xcf);
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+}
+
+/// msgpack: a short string (under 32 bytes).
+fn mp_str(s: &str, out: &mut Vec<u8>) {
+    debug_assert!(s.len() < 32);
+    out.push(0xa0 | s.len() as u8);
+    out.extend_from_slice(s.as_bytes());
+}
+
+/// msgpack: a position as Lua's { x, y, z } array of floats.
+fn mp_pos(p: [f32; 3], out: &mut Vec<u8>) {
+    out.push(0x93);
+    for c in p {
+        out.push(0xcb);
+        out.extend_from_slice(&(c as f64).to_be_bytes());
+    }
+}
+
+/// baseevents:onPlayerKilled's arguments: the killer's id and what FiveM's baseevents tells of the kill.
+fn killed_args(killer: u16, weapon: u64, killer_pos: [f32; 3]) -> Vec<u8> {
+    let mut v = vec![0x92];
+    mp_uint(killer as u64, &mut v);
+    v.push(0x86);
+    mp_str("weaponhash", &mut v);
+    mp_uint(weapon, &mut v);
+    mp_str("killertype", &mut v);
+    mp_uint(1, &mut v);  // a player
+    mp_str("killerinveh", &mut v);
+    v.push(if weapon == 0 { 0xc3 } else { 0xc2 });  // no weapon: their car
+    mp_str("killervehseat", &mut v);
+    mp_uint(0, &mut v);
+    mp_str("killervehname", &mut v);
+    mp_str("", &mut v);
+    mp_str("killerpos", &mut v);
+    mp_pos(killer_pos, &mut v);
+    v
+}
+
+/// baseevents:onPlayerDied's arguments: killer type -1 (no player) and where the victim died.
+fn died_args(pos: [f32; 3]) -> Vec<u8> {
+    let mut v = vec![0x92, 0xff];
+    mp_pos(pos, &mut v);
+    v
+}
+
 fn weapon_damage_args(from: u16, target: u16, damage: u16, weapon: u64) -> Vec<u8> {
     fn uint(v: u64, out: &mut Vec<u8>) {
         if v < 128 {
@@ -1382,6 +1457,55 @@ mod tests {
         rt.net_event(1, "load", &luaval_args(""));
         let p = prints(&mut rt);
         assert!(p.iter().any(|l| l.contains("kvp lots 42 1.5 nil [money:ana,money:eva]")), "{p:#?}");
+    }
+
+    #[test]
+    fn deaths_reach_the_scripts_as_baseevents() {
+        let root = tmp("baseevents");
+        let r = res(
+            &root,
+            "killfeed",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    RegisterNetEvent('baseevents:onPlayerKilled', function(killer, d)
+                        print(('killed %s by %s weapon %s inveh %s at %.1f,%.1f,%.1f type %s'):format(source, killer, d.weaponhash,
+                            tostring(d.killerinveh), d.killerpos[1], d.killerpos[2], d.killerpos[3], d.killertype))
+                    end)
+                    RegisterNetEvent('baseevents:onPlayerDied', function(ktype, at)
+                        print(('died %s type %s at %.1f,%.1f,%.1f'):format(source, ktype, at[1], at[2], at[3]))
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        prints(&mut rt);
+        rt.player_died(5, Some(3), 0x1B06_D571, Some([1.0, 2.0, 3.0]), Some([10.5, -2.0, 30.0]));
+        rt.player_died(5, Some(3), 0, None, Some([0.0, 0.0, 0.0]));
+        rt.player_died(6, None, 0, Some([-1.5, 2.5, 7.0]), None);
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("killed 5 by 3 weapon 453432689 inveh false at 10.5,-2.0,30.0 type 1")), "{p:#?}");
+        assert!(p.iter().any(|l| l.contains("killed 5 by 3 weapon 0 inveh true")), "run over: {p:#?}");
+        assert!(p.iter().any(|l| l.contains("died 6 type -1 at -1.5,2.5,7.0")), "{p:#?}");
+
+        // Off by convar, and while a resource named baseevents runs.
+        let off = HashMap::from([("vimp_baseevents".to_string(), ("0".to_string(), false))]);
+        let mut rt = Runtime::new(off);
+        rt.start(&r).unwrap();
+        prints(&mut rt);
+        rt.player_died(6, None, 0, Some([0.0; 3]), None);
+        assert!(!prints(&mut rt).iter().any(|l| l.contains("died")));
+        let be = res(&root, "baseevents", &[("fxmanifest.lua", "fx_version 'cerulean'\n")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        rt.start(&be).unwrap();
+        prints(&mut rt);
+        rt.player_died(6, None, 0, Some([0.0; 3]), None);
+        assert!(!prints(&mut rt).iter().any(|l| l.contains("died")));
     }
 
     #[test]

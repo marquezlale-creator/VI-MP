@@ -439,6 +439,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 }
             }
             ScriptIn::PlayerScope { for_player, other, entered } => rt.player_scope(for_player, other, entered),
+            ScriptIn::Died { victim, killer, weapon, pos, killer_pos } => rt.player_died(victim, killer, weapon, pos, killer_pos),
         }
         handle_out(s, core);
     }
