@@ -45,3 +45,10 @@ Another folder or port: change `WorkingDirectory`, `ExecStart` and `ReadWritePat
 `systemctl daemon-reload`.
 
 The hardening and UDP buffer ideas come from Menyoo DX12's relay hosting guide; these files are written for VI:MP.
+
+## The masterlist and the introducer
+
+`vimp-masterlist.service` and `vimp-introducer.service` run the public list (docs/MASTERLIST.md) and the rooms /
+relay service (docs/INTRODUCER.md) the same way, from `/srv/vimp`. Edit the `--relay` address (or remove it) in the
+introducer's unit, put a TLS proxy in front of the masterlist, then
+`systemctl enable --now vimp-masterlist vimp-introducer`. Neither keeps anything on disk.

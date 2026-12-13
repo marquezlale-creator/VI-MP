@@ -103,6 +103,12 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 | `conn_lost_retry=1`: join the server again with backoff instead of staying out (idea from Kerosene) | `client/netlost.h` |
 | A hardened systemd service for Linux hosts | `examples/systemd/` |
 
+## Still to do outside this repository
+
+- **Try the new client parts in the game**: docs/INGAME-TESTS.md lists each check and the log lines to look for.
+- **Run the services**: `vimp-masterlist` at masterlist.vimp.app (with `--require-signed` once servers updated) and a
+  `vimp-introducer` on a public machine; `examples/systemd/` has hardened units for both.
+
 ## Not done, and why
 
 1. **Replacing `license:`** with the signed key: done as an option, `vimp_license_from_key 1` (docs/IDENTITY.md).
