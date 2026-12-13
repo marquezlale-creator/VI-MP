@@ -92,3 +92,5 @@ default. The profile menu (top right) keeps the names in `[profiles]`: picking o
 it. The page sends `{cmd:'settings', name, larp, game, resolution, upscaler, quality, fg, controls}`,
 `{cmd:'profile', name, remove}` and `{cmd:'browse', what}`; the host answers a pick with `window.vimp.picked({ what,
 path })`.
+Settings > Language picks the window's language (`language` in config.ini: `en`, `ro` or `es`; empty: Windows'
+language); the phrases are in `launcher/i18n.js`, one table per language.
