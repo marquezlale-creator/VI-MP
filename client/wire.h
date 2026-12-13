@@ -17,8 +17,11 @@ namespace wire {
 constexpr uint16_t kVersion = 2;
 enum : uint8_t {
     HELLO = 1, MOVE = 2, BYE = 3, PING = 4, PONG = 5,
-    WELCOME = 10, REFUSE = 11, SNAPSHOT = 12, CONNECTING = 16, REL = 20, ACK = 21,
+    WELCOME = 10, REFUSE = 11, SNAPSHOT = 12, CONNECTING = 16, CHALLENGE = 17, REL = 20, ACK = 21,
 };
+// HELLO flag (after the session number): we answer a CHALLENGE with the password's proof (sha256.h).
+constexpr uint8_t HF_CHALLENGE = 1;
+constexpr uint8_t PROOF_MARK = 0xFF;
 enum : uint8_t { ITEM_ENTITY = 1, ITEM_GONE = 2, ITEM_NODE = 3, ITEM_EVENT = 4, ITEM_CLAIM = 5, ITEM_BLOB = 6 };
 enum : uint8_t { ENTITY_PLAYER = 1, ENTITY_VEHICLE = 2, ENTITY_PED = 3 };
 enum : uint8_t { NODE_IDENTITY = 1, NODE_APPEARANCE = 2, NODE_WEAPON = 3, NODE_VEHICLE = 4, NODE_HEALTH = 5 };

@@ -32,7 +32,8 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 
 | Type | Name | Body | Direction, when |
 |---|---|---|---|
-| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password, u64 session number | client: every 1 s until WELCOME or REFUSE |
+| 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password field, u64 session number, u8 flags (1: I answer CHALLENGE) | client: every 1 s until WELCOME or REFUSE |
+| 17 | CHALLENGE | 16 bytes of salt | server: this server has a password; answer with its proof (below) |
 | 16 | CONNECTING | u64 the HELLO's session number (0: it had none), u16 + text (UTF-8, at most 512 bytes) | server: not let in yet (below); an older client ignores it |
 | 2 | MOVE | u16 net, u32 seq, u32 t, pose | client: 20 Hz, for each entity it owns; the server drops a seq not newer than the last |
 | 3 | BYE | (none) | client, on leaving |
@@ -334,3 +335,19 @@ not shown to anyone, and needs ACE `command.<name>` unless the command is not re
   and measured.
 - `wire_test.exe`: the C++ side (`client/wire.h`) against a running server, with datagrams dropped
   both ways.
+
+## The password, without sending it
+
+(The idea comes from ReVIved-MP; written for VI:MP.) A newer client with a password sends HELLO with an empty
+password field and flag 1. A server with `sv_password` answers CHALLENGE with 16 random bytes (the same ones again,
+for 30 s, if the HELLO comes again: a lost CHALLENGE); the client sends HELLO again with the password field 0xFF and
+then SHA-256("vimp-password-v1" | salt | password), 33 bytes (0xFF never starts text). The server checks it against
+the salt it sent that address, and forgets the salt once it let the player in. So the password never crosses the
+network, a proof seen on it is no good from another address or after 30 s, and wrong proofs count as wrong
+passwords (`server/src/guard.rs`). Compatibility:
+- an older client sends the password in clear: taken while `vimp_password_plain` is on (the default); off, it is
+  told "update vimp.asi";
+- an older server never challenges and answers "this server needs a password": the newer client then sends the
+  password in clear, once;
+- a client with no password that is challenged stops with "this server needs a password".
+

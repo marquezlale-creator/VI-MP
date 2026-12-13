@@ -43,6 +43,55 @@ jobs:
       - name: Client tests with no game (g++)
         run: sh tools/client-tests.sh g++
 
+  # vimp.asi itself, as release.yml builds it (ViceHook at the same pinned commit, with our patches), so a change
+  # to the client is compiled on every push, not only when a release is made.
+  client-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      VICEHOOK_REPO: https://github.com/ACDevkit/vicehook
+      VICEHOOK_COMMIT: a204bbbc2bf056a11dd3f5813e0d8736288297d9
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache libopus
+        uses: actions/cache@v4
+        with:
+          path: third_party/opus
+          key: opus-1.5.2
+      - name: Fetch libopus
+        run: ./tools/fetch-opus.ps1
+      - name: Build ViceHook (with VI:MP's patches)
+        run: |
+          $vh = Join-Path $env:RUNNER_TEMP 'vicehook'
+          git -c init.defaultBranch=main init -q $vh
+          git -C $vh config core.autocrlf false
+          git -C $vh fetch -q --depth 1 $env:VICEHOOK_REPO $env:VICEHOOK_COMMIT
+          git -C $vh checkout -q FETCH_HEAD
+          Get-ChildItem third_party/vicehook-patches/*.patch | Sort-Object Name | ForEach-Object {
+            git -C $vh apply --whitespace=nowarn $_.FullName
+            if ($LASTEXITCODE) { throw "patch $($_.Name) does not apply" }
+          }
+          cmake -S $vh -B "$vh/build" -A x64
+          if ($LASTEXITCODE) { throw 'ViceHook configure failed' }
+          cmake --build "$vh/build" --config Release --target ViceHook
+          if ($LASTEXITCODE) { throw 'ViceHook build failed' }
+          "VICEHOOK_DIR=$vh" >> $env:GITHUB_ENV
+      - name: Build vimp.asi and the client's tests
+        run: |
+          cmake -S client -B build/client -A x64 "-DVICEHOOK_DIR=$env:VICEHOOK_DIR"
+          if ($LASTEXITCODE) { throw 'vimp.asi configure failed' }
+          cmake --build build/client --config Release --target vimp sha256_test follow_test interp_test netlost_test
+          if ($LASTEXITCODE) { throw 'vimp.asi build failed' }
+      - name: Client tests (MSVC)
+        run: |
+          foreach ($t in 'sha256_test', 'follow_test', 'interp_test', 'netlost_test') {
+            & "build/client/Release/$t.exe"
+            if ($LASTEXITCODE) { throw "$t failed" }
+          }
+
   repo:
     runs-on: ubuntu-latest
     timeout-minutes: 5

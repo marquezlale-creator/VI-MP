@@ -33,6 +33,7 @@
 #include "follow.h"
 #include "interp.h"
 #include "netlost.h"
+#include "sha256.h"
 #include "anim.h"
 #include "jitter.h"
 #include "ui_kit.h"
@@ -931,6 +932,11 @@ netlost::Watch g_lost;
 uint64_t g_lostAt = 0;  // when we left at the end of the countdown (the box stays a while)
 std::atomic<bool> g_keepAlive{true};
 std::string g_refused;
+// The password (docs/PROTOCOL.md, HELLO): a server with one sends a CHALLENGE and gets the proof of it, never the
+// password; an older server that only asks for it ("this server needs a password") gets it in clear, once asked.
+uint8_t g_salt[16] = {};
+bool g_haveSalt = false;
+bool g_passwordPlain = false;
 std::string g_connecting;  // what the server's scripts show while they decide about us (CONNECTING)
 std::map<uint16_t, Remote> g_remotes;
 uint64_t g_lastHello = 0, g_lastPose = 0, g_lastPong = 0;
@@ -1903,11 +1909,34 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         }
         break;
     }
+    case CHALLENGE: {  // a password server: our next HELLO carries the proof for this salt, at once
+        if (g_myId >= 0 || !g_refused.empty()) break;
+        uint8_t salt[16];
+        for (auto& x : salt) x = r.get<uint8_t>();
+        if (!r.ok) break;
+        if (g_cfg.password.empty()) {
+            g_refused = "this server needs a password";
+            logf("refused: %s (set password= in vimp.ini)", g_refused.c_str());
+            break;
+        }
+        if (!g_haveSalt || std::memcmp(salt, g_salt, sizeof salt) != 0) logf("password: the server challenges; answering with the proof");
+        std::memcpy(g_salt, salt, sizeof salt);
+        g_haveSalt = true;
+        g_lastHello = 0;
+        break;
+    }
     case REFUSE: {
         std::string why = r.str();
         if (r.ok && r.n >= 2) {  // then the whole reason (an older server sends none)
             const size_t len = r.get<uint16_t>();
             if (len && len <= r.n && len <= 512) why.assign(reinterpret_cast<const char*>(r.p), len);
+        }
+        // An older server: it never challenges and asks for the password. Then in clear, once.
+        if (g_myId < 0 && why == "this server needs a password" && !g_cfg.password.empty() && !g_haveSalt && !g_passwordPlain) {
+            logf("password: an older server (no challenge): sending it in clear");
+            g_passwordPlain = true;
+            g_lastHello = 0;
+            break;
         }
         if (r.ok && g_refused != why) logf("refused: %s", why.c_str());
         g_refused = why;
@@ -5538,6 +5567,7 @@ void tickBody() {
         g_lastFromServer = 0;
         g_lateness.clear();        // the ids start over too
         g_session = newSession();  // our lanes start over: a new session on the server too
+        g_haveSalt = false;        // a new CHALLENGE for the new session
         g_relSend = RelSend{};
         g_relRecv = RelRecv{};
         vsync::reset();
@@ -5569,11 +5599,23 @@ void tickBody() {
         // always were, and nothing after them.
         w.put<uint8_t>(static_cast<uint8_t>(g_installKey.size()));
         for (char c : g_installKey) w.put<uint8_t>(static_cast<uint8_t>(c));
-        size_t n = g_cfg.password.size() < 64 ? g_cfg.password.size() : 64;
-        w.put<uint8_t>(static_cast<uint8_t>(n));
-        for (size_t i = 0; i < n; i++) w.put<uint8_t>(static_cast<uint8_t>(g_cfg.password[i]));
+        // The password field: the proof of the server's CHALLENGE, or (an older server asked) the password, or
+        // nothing until the server says which. Then the session number and our flags.
+        if (g_haveSalt && !g_cfg.password.empty()) {
+            auto proof = sha::passwordProof(g_salt, g_cfg.password);
+            w.put<uint8_t>(33);
+            w.put<uint8_t>(PROOF_MARK);
+            for (uint8_t x : proof) w.put<uint8_t>(x);
+        } else if (g_passwordPlain) {
+            size_t n = g_cfg.password.size() < 64 ? g_cfg.password.size() : 64;
+            w.put<uint8_t>(static_cast<uint8_t>(n));
+            for (size_t i = 0; i < n; i++) w.put<uint8_t>(static_cast<uint8_t>(g_cfg.password[i]));
+        } else {
+            w.put<uint8_t>(0);
+        }
         if (!g_session) g_session = newSession();
         w.put<uint64_t>(g_session);
+        w.put<uint8_t>(HF_CHALLENGE);
         sendMsg(w);
         g_lastHello = now;
     }

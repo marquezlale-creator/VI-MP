@@ -20,6 +20,7 @@ pub mod client;
 pub mod latent;
 pub mod rec;
 pub mod sim;
+pub mod sha256;
 mod timeline;
 pub use timeline::Timeline;
 
@@ -69,6 +70,15 @@ pub const VOICE_FROM: u8 = 14;
 pub const VOICE_ACK: u8 = 15;
 /// Server to client: not let in yet, and the text for its screen (playerConnecting deferrals).
 pub const CONNECTING: u8 = 16;
+/// Server to client: this server has a password; answer with its proof, not the password (16 bytes of salt).
+pub const CHALLENGE: u8 = 17;
+/// HELLO flag (a u8 after the session number): I answer a CHALLENGE (so I sent no password in clear).
+pub const HF_CHALLENGE: u8 = 1;
+/// The first byte of a HELLO's password field that holds a proof (then its 32 bytes) instead of a password: text
+/// never starts with it (0xFF is not UTF-8).
+pub const PROOF_MARK: u8 = 0xFF;
+/// How long a CHALLENGE's salt is good for.
+pub const CHALLENGE_MS: u64 = 30_000;
 /// VOICE_ACK flag: a server script muted us, our frames go to no one.
 pub const VA_MUTED: u8 = 1;
 /// VOICE flag: also to every player within `range` metres of the speaker (the server's positions).
@@ -623,6 +633,39 @@ impl Msg {
         b
     }
 
+    /// A HELLO with everything, the password field as bytes (empty, a password, or PROOF_MARK and a proof), then the
+    /// session number and the flags (HF_CHALLENGE). An older server reads up to the session number.
+    pub fn hello_with_flags(name: &str, key: &str, password_field: &[u8], session: u64, flags: u8) -> Vec<u8> {
+        let mut b = Self::hello_with_key(name, key);
+        let pw = &password_field[..password_field.len().min(MAX_PASSWORD)];
+        b.push(pw.len() as u8);
+        b.extend_from_slice(pw);
+        b.extend_from_slice(&session.to_le_bytes());
+        b.push(flags);
+        b
+    }
+
+    /// A HELLO's password field as sent (None: no field).
+    pub fn hello_password_raw(b: &[u8]) -> Option<&[u8]> {
+        Self::hello_version(b)?;
+        let at = 6 + *b.get(5)? as usize;
+        let at = at + 1 + *b.get(at)? as usize;
+        let n = *b.get(at)? as usize;
+        b.get(at + 1..at + 1 + n)
+    }
+
+    /// The flags a HELLO carries after its session number (0: none, an older client).
+    pub fn hello_flags(b: &[u8]) -> u8 {
+        (|| {
+            Self::hello_version(b)?;
+            let at = 6 + *b.get(5)? as usize;
+            let at = at + 1 + *b.get(at)? as usize;
+            let at = at + 1 + *b.get(at)? as usize;
+            b.get(at + 8).copied()
+        })()
+        .unwrap_or(0)
+    }
+
     /// The session number a HELLO carries after the password, if any (older clients send none).
     pub fn hello_session(b: &[u8]) -> Option<u64> {
         Self::hello_version(b)?;
@@ -701,6 +744,37 @@ impl Msg {
 }
 
 // ---- server info (the server list and freeroam spawn) ------------------------------------------
+
+/// CHALLENGE: 16 bytes of salt (the idea of a password challenge comes from ReVIved-MP; written for VI:MP).
+pub fn challenge(salt: &[u8; 16]) -> Vec<u8> {
+    let mut b = vec![MAGIC[0], MAGIC[1], CHALLENGE];
+    b.extend_from_slice(salt);
+    b
+}
+
+/// The salt of a CHALLENGE, or None if `b` is not one.
+pub fn read_challenge(b: &[u8]) -> Option<[u8; 16]> {
+    if b.len() < 19 || b[..2] != MAGIC || b[2] != CHALLENGE {
+        return None;
+    }
+    b[3..19].try_into().ok()
+}
+
+/// The proof of a password for a CHALLENGE's salt: SHA-256("vimp-password-v1" | salt | password). The password
+/// itself never crosses the network, and a proof seen once is no good for another salt.
+pub fn password_proof(salt: &[u8; 16], password: &str) -> [u8; 32] {
+    let mut m = b"vimp-password-v1".to_vec();
+    m.extend_from_slice(salt);
+    m.extend_from_slice(password.as_bytes());
+    sha256::sha256(&m)
+}
+
+/// A HELLO's password field holding a proof: PROOF_MARK, then the 32 bytes.
+pub fn proof_field(proof: &[u8; 32]) -> Vec<u8> {
+    let mut f = vec![PROOF_MARK];
+    f.extend_from_slice(proof);
+    f
+}
 
 /// What a server says about itself to anyone who asks with INFO (the `vimp servers` list, and the
 /// game client in freeroam, which asks where to put the player). Not part of a session: no HELLO needed.
@@ -1071,6 +1145,22 @@ impl ClockSync {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_password_proof_is_what_vimp_asi_computes() {
+        // The same vector is in client/sha256_test.cpp: both sides must agree byte for byte.
+        let salt: [u8; 16] = core::array::from_fn(|i| i as u8);
+        let hex: String = password_proof(&salt, "hunter2").iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "be4652d4584ce2269f8025f776b926c1f5a8315b155a080935ad080694801492");
+        let b = challenge(&salt);
+        assert_eq!(read_challenge(&b), Some(salt));
+        assert_eq!(read_challenge(&b[..18]), None);
+        let h = Msg::hello_with_flags("Ana", "", &proof_field(&password_proof(&salt, "x")), 9, HF_CHALLENGE);
+        assert_eq!(Msg::hello_flags(&h), HF_CHALLENGE);
+        assert_eq!(Msg::hello_session(&h), Some(9));
+        assert_eq!(Msg::hello_password_raw(&h).map(|f| f.len()), Some(33));
+        assert_eq!(Msg::hello_flags(&Msg::hello_with_session("Ana", "", "", 9)), 0, "an older client sends no flags");
+    }
+
     use super::*;
 
     fn pose(x: f32) -> Pose {

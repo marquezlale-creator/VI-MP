@@ -25,6 +25,13 @@ pub struct Client {
     pub name: String,
     /// The install's key, said in HELLO (the server makes the `license:` identifier of it).
     pub key: Option<String>,
+    /// The server's password (sv_password). Sent as the proof of the server's CHALLENGE; in clear only to a server
+    /// that does not challenge (an older one, which says it needs a password).
+    pub password: Option<String>,
+    /// The salt of the server's last CHALLENGE.
+    challenge: Option<[u8; 16]>,
+    /// The server did not challenge but asked for the password: send it in clear (an older server).
+    password_plain: bool,
     /// This start's session number, said in HELLO and repeated in WELCOME (0: an older client, sends none).
     pub session: u64,
     pub id: Option<u16>,
@@ -105,6 +112,9 @@ impl Client {
             my_nodes: HashMap::new(),
             last_hello: None,
             key: None,
+            password: None,
+            challenge: None,
+            password_plain: false,
             session: new_session(name),
             last_ping: None,
             pings: 0,
@@ -114,6 +124,18 @@ impl Client {
     }
 
     pub fn on_datagram(&mut self, b: &[u8], now: u64) {
+        // A password server: answer at once with the proof for this salt.
+        if let Some(salt) = crate::read_challenge(b) {
+            if self.id.is_none() {
+                if self.password.as_deref().unwrap_or("").is_empty() {
+                    self.refused = Some("this server needs a password".into());
+                } else {
+                    self.challenge = Some(salt);
+                    self.last_hello = None;
+                }
+            }
+            return;
+        }
         if let Some((session, text)) = Msg::read_connecting(b) {
             if self.id.is_none() && session == self.session {
                 self.connecting = Some(text);
@@ -134,6 +156,17 @@ impl Client {
                 for ((net, node), (version, data)) in nodes {
                     self.tx.push(Item::Node { net, node, version, data });
                 }
+            }
+            // An older server asks for the password and never challenges: then in clear, once.
+            Msg::Refuse { reason }
+                if self.id.is_none()
+                    && reason == "this server needs a password"
+                    && self.password.as_deref().is_some_and(|p| !p.is_empty())
+                    && self.challenge.is_none()
+                    && !self.password_plain =>
+            {
+                self.password_plain = true;
+                self.last_hello = None;
             }
             Msg::Refuse { reason } => self.refused = Some(Msg::refuse_text(b).unwrap_or(reason)),
             Msg::Pong { t, server_ms } => self.clock.on_pong(t, server_ms, now),
@@ -324,8 +357,14 @@ impl Client {
     pub fn tick(&mut self, now: u64) -> Vec<Vec<u8>> {
         if self.id.is_none() {
             if self.refused.is_none() && self.last_hello.is_none_or(|t| now.saturating_sub(t) >= 1000) {
+                let pw = self.password.as_deref().unwrap_or("");
+                let field = match self.challenge {
+                    Some(salt) if !pw.is_empty() => crate::proof_field(&crate::password_proof(&salt, pw)),
+                    _ if self.password_plain => pw.as_bytes().to_vec(),
+                    _ => Vec::new(),
+                };
                 self.out.push(match (&self.key, self.session) {
-                    (k, s) if s != 0 => Msg::hello_with_session(&self.name, k.as_deref().unwrap_or(""), "", s),
+                    (k, s) if s != 0 => Msg::hello_with_flags(&self.name, k.as_deref().unwrap_or(""), &field, s, crate::HF_CHALLENGE),
                     (Some(k), _) => Msg::hello_with_key(&self.name, k),
                     (None, _) => Msg::Hello { version: VERSION, name: self.name.clone() }.encode(),
                 });

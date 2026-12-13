@@ -204,3 +204,99 @@ fn a_listener_hears_by_proximity_only_its_nearest_talkers() {
     core.on_datagram(far_at, &Msg::Voice { seq: 11, flags: 0, range: 0.0, channels: vec![], players: vec![listener], data: vec![1; 20] }.encode(), now + 1);
     assert_eq!(heard(&mut core), vec![far_id]);
 }
+
+mod password_challenge {
+    use super::*;
+    use vimp_proto::client::Client;
+
+    /// A client and a server, talking directly (no loss): until the client is welcomed or refused.
+    fn talk(core: &mut Core, c: &mut Client, at: SocketAddr, sent: &mut Vec<Vec<u8>>) {
+        for step in 0..50u64 {
+            let now = 1000 + step * 1100;
+            for d in c.tick(now) {
+                sent.push(d.clone());
+                core.on_datagram(at, &d, now);
+            }
+            for (to, d) in core.take_out() {
+                if to == at {
+                    c.on_datagram(&d, now);
+                }
+            }
+            if c.id.is_some() || c.refused.is_some() {
+                return;
+            }
+        }
+    }
+
+    fn client(name: &str, pw: Option<&str>) -> Client {
+        let mut c = Client::new(name);
+        c.password = pw.map(str::to_string);
+        c
+    }
+
+    fn locked(plain: bool) -> Core {
+        Core::new(Config { password: Some("hunter2".into()), password_plain: plain, ..Config::default() })
+    }
+
+    #[test]
+    fn a_newer_client_gets_in_without_ever_sending_the_password() {
+        let mut core = locked(false);
+        let (mut c, mut sent) = (client("Ana", Some("hunter2")), Vec::new());
+        talk(&mut core, &mut c, from(1, 1), &mut sent);
+        assert!(c.id.is_some(), "refused: {:?}", c.refused);
+        assert!(!sent.iter().any(|d| d.windows(7).any(|w| w == b"hunter2")), "the password never went out");
+        assert!(sent.iter().any(|d| Msg::hello_password_raw(d).is_some_and(|f| f.len() == 33 && f[0] == vimp_proto::PROOF_MARK)));
+    }
+
+    #[test]
+    fn a_wrong_password_or_none_is_refused() {
+        let mut core = locked(true);
+        let (mut c, mut sent) = (client("Eve", Some("guess")), Vec::new());
+        talk(&mut core, &mut c, from(2, 1), &mut sent);
+        assert_eq!(c.refused.as_deref(), Some("wrong password"));
+        let (mut c, mut sent) = (client("Bob", None), Vec::new());
+        talk(&mut core, &mut c, from(3, 1), &mut sent);
+        assert_eq!(c.refused.as_deref(), Some("this server needs a password"));
+        assert_eq!(core.player_names().len(), 0);
+    }
+
+    #[test]
+    fn a_proof_is_no_good_from_another_address_or_after_its_salt_expired() {
+        let mut core = locked(false);
+        let hello = |field: &[u8]| Msg::hello_with_flags("Mal", "", field, 42, vimp_proto::HF_CHALLENGE);
+        core.on_datagram(from(4, 1), &hello(&[]), 0);
+        let salt = core.take_out().iter().find_map(|o| vimp_proto::read_challenge(&o.1)).expect("challenged");
+        let proof = vimp_proto::proof_field(&vimp_proto::password_proof(&salt, "hunter2"));
+        // Seen on the network and replayed from elsewhere: refused.
+        core.on_datagram(from(5, 1), &hello(&proof), 10);
+        assert_eq!(refusals(&mut core), vec!["wrong password".to_string()]);
+        // From its own address, too late: refused; in time: in.
+        core.on_datagram(from(4, 1), &hello(&proof), vimp_proto::CHALLENGE_MS + 1);
+        assert_eq!(refusals(&mut core), vec!["wrong password".to_string()]);
+        core.on_datagram(from(4, 1), &hello(&[]), vimp_proto::CHALLENGE_MS + 2);
+        let salt = core.take_out().iter().find_map(|o| vimp_proto::read_challenge(&o.1)).expect("challenged again");
+        let proof = vimp_proto::proof_field(&vimp_proto::password_proof(&salt, "hunter2"));
+        core.on_datagram(from(4, 1), &hello(&proof), vimp_proto::CHALLENGE_MS + 3);
+        assert_eq!(core.player_names().len(), 1);
+    }
+
+    #[test]
+    fn older_clients_and_older_servers_still_work() {
+        // An older vimp.asi sends the password in clear: taken unless vimp_password_plain is off.
+        let old = Msg::hello_with_session("Old", "", "hunter2", 7);
+        let mut core = locked(true);
+        core.on_datagram(from(6, 1), &old, 0);
+        assert_eq!(core.player_names().len(), 1);
+        let mut core = locked(false);
+        core.on_datagram(from(6, 1), &old, 0);
+        assert_eq!(refusals(&mut core), vec!["update vimp.asi".to_string()]);
+        // A newer client and an older server (it never challenges, it asks for the password): then in clear.
+        let mut c = client("New", Some("hunter2"));
+        let first = c.tick(0).remove(0);
+        assert_eq!(Msg::hello_password_raw(&first), Some(&[][..]), "nothing in clear at first");
+        c.on_datagram(&Msg::Refuse { reason: "this server needs a password".into() }.encode(), 10);
+        assert!(c.refused.is_none(), "not given up");
+        let again = c.tick(20).remove(0);
+        assert_eq!(Msg::hello_password_raw(&again), Some(&b"hunter2"[..]));
+    }
+}

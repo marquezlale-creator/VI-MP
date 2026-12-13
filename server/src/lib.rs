@@ -172,6 +172,9 @@ pub struct Config {
     /// vimp_death_messages: a chat line to everyone when a player dies: who killed them (the last player whose hit
     /// reached them, within KILL_CREDIT_MS) or that they died. Off: no line.
     pub death_messages: bool,
+    /// vimp_password_plain (on by default): a password sent in clear in HELLO (an older vimp.asi) is taken. Off: only
+    /// the proof of a CHALLENGE is (a newer vimp.asi never sends the password itself to a server that challenges).
+    pub password_plain: bool,
 }
 
 /// A death is put down to the last player who hurt the victim this long before it, at most.
@@ -197,6 +200,7 @@ impl Default for Config {
             relay_instant: true,
             relay_batch_ms: 10,
             death_messages: true,
+            password_plain: true,
         }
     }
 }
@@ -467,7 +471,15 @@ pub struct Core {
     pub moves_dropped: u64,
     /// When vehicles with no driver were last looked at (VEHICLE_REBALANCE_MS).
     rebalanced_at: u64,
+    /// The CHALLENGE each address was sent (password servers): its salt and until when it is good.
+    challenges: HashMap<SocketAddr, ([u8; 16], u64)>,
+    /// A secret, random per start (the OS's), and a count: the salts.
+    salt_key: std::collections::hash_map::RandomState,
+    salt_n: u64,
 }
+
+/// At most this many CHALLENGEs waiting for an answer.
+pub const MAX_CHALLENGES: usize = 4096;
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
 pub const CLIENT_LOG_RATE: usize = 32 * 1024;
@@ -550,6 +562,9 @@ impl Core {
             guard: guard::Guard::default(),
             moves_dropped: 0,
             rebalanced_at: 0,
+            challenges: HashMap::new(),
+            salt_key: std::collections::hash_map::RandomState::new(),
+            salt_n: 0,
         }
     }
 
@@ -960,7 +975,33 @@ impl Core {
                         self.send(from, &Msg::Refuse { reason: why });
                         return;
                     }
-                    if pw.as_deref() != self.cfg.password.as_deref() {
+                    let raw = Msg::hello_password_raw(b).unwrap_or(&[]);
+                    let proof = raw.len() == 33 && raw[0] == vimp_proto::PROOF_MARK;
+                    // A newer client that sent no password: it is challenged (the same salt again if it is still good,
+                    // in case the first CHALLENGE was lost).
+                    if raw.is_empty() && Msg::hello_flags(b) & vimp_proto::HF_CHALLENGE != 0 {
+                        self.challenge(from, now);
+                        return;
+                    }
+                    let ok = if proof {
+                        let want = self.challenges.get(&from).filter(|c| now < c.1).map(|c| {
+                            vimp_proto::password_proof(&c.0, self.cfg.password.as_deref().unwrap_or(""))
+                        });
+                        want.is_some_and(|w| w[..] == raw[1..])
+                    } else {
+                        pw.as_deref() == self.cfg.password.as_deref()
+                    };
+                    if ok && !proof && !self.cfg.password_plain {
+                        self.log.push(format!("refused {from} ({name}): password in clear (vimp_password_plain off)"));
+                        let full = "Update vimp.asi: this server takes no password in clear (vimp_password_plain off).";
+                        self.out.push((from, Msg::refuse_with_text("update vimp.asi", full)));
+                        return;
+                    }
+                    if ok {
+                        self.challenges.remove(&from);
+                    }
+                    if !ok {
+                        let pw = if proof { Some("(proof)".to_string()) } else { pw };
                         let why = if pw.is_some() { "wrong password" } else { "this server needs a password" };
                         self.log.push(format!("refused {from} ({name}): {why}"));
                         if pw.is_some() && self.guard.wrong_password(from.ip(), now) {
@@ -1318,6 +1359,33 @@ impl Core {
         self.script_in.push(ScriptIn::Joined { id, name, old });
         self.by_addr.insert(from, id);
         self.welcome(from, id, now);
+    }
+
+    /// Sends `from` a CHALLENGE: its salt, made anew unless the last one is still good (a lost CHALLENGE, a HELLO
+    /// repeated every second). The table is bounded: expired ones go first, and when it is full, nobody new is
+    /// challenged until some expire (HELLOs are rate limited per address, `guard`).
+    fn challenge(&mut self, from: SocketAddr, now: u64) {
+        let salt = match self.challenges.get(&from) {
+            Some(&(salt, until)) if now < until => salt,
+            _ => {
+                if self.challenges.len() >= MAX_CHALLENGES {
+                    self.challenges.retain(|_, c| now < c.1);
+                    if self.challenges.len() >= MAX_CHALLENGES {
+                        return;
+                    }
+                }
+                use std::hash::BuildHasher;
+                let mut salt = [0u8; 16];
+                for half in 0..2 {
+                    self.salt_n += 1;
+                    let h = self.salt_key.hash_one((self.salt_n, now, from, half));
+                    salt[half * 8..half * 8 + 8].copy_from_slice(&h.to_le_bytes());
+                }
+                self.challenges.insert(from, (salt, now + vimp_proto::CHALLENGE_MS));
+                salt
+            }
+        };
+        self.out.push((from, vimp_proto::challenge(&salt)));
     }
 
     fn unique_name(&self, name: String) -> String {
