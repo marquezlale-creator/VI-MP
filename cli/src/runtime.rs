@@ -25,6 +25,48 @@
 
 use std::path::{Path, PathBuf};
 
+/// The PE header timestamp of `game_scarlett_master.exe` from Xbox Series 1.0.2.1, the build VI:MP (and ViceHook,
+/// and ScriptHook VI's native table, `nativedb/db/1794606036`) is made for. The idea of checking it comes from
+/// 4PlayersCoop, which pins the build the same way.
+pub const GAME_PE_TIMESTAMP: u32 = 1_794_606_036;
+
+/// The TimeDateStamp in a Windows program's header: "MZ", the header's offset at 0x3C, "PE\0\0" there, then the
+/// stamp 8 bytes after. None if `head` (the program's first bytes) is not one.
+pub fn pe_timestamp_of(head: &[u8]) -> Option<u32> {
+    if head.len() < 0x40 || &head[..2] != b"MZ" {
+        return None;
+    }
+    let at = u32::from_le_bytes(head[0x3C..0x40].try_into().ok()?) as usize;
+    let sig = head.get(at..at + 4)?;
+    if sig != b"PE\0\0" {
+        return None;
+    }
+    Some(u32::from_le_bytes(head.get(at + 8..at + 12)?.try_into().ok()?))
+}
+
+/// The program's TimeDateStamp, read from its first 4 KB.
+pub fn pe_timestamp(path: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut head = vec![0u8; 4096];
+    let mut f = std::fs::File::open(path).ok()?;
+    let n = f.read(&mut head).ok()?;
+    head.truncate(n);
+    pe_timestamp_of(&head)
+}
+
+/// A warning when `game` is not the build VI:MP is made for (another update of the game: offsets, natives and
+/// ViceHook's patterns may not match, and it fails in odd ways in game). None when it is, or cannot be read.
+pub fn game_build_warning(game: &Path) -> Option<String> {
+    let stamp = pe_timestamp(game)?;
+    (stamp != GAME_PE_TIMESTAMP).then(|| {
+        format!(
+            "{} is not the game build VI:MP is made for (its PE timestamp is {stamp}, 1.0.2.1's is {GAME_PE_TIMESTAMP}): \
+             it may crash or misbehave",
+            game.display()
+        )
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Family {
     Larp,
@@ -368,6 +410,33 @@ fn json_string(text: &str, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_game_build_is_read_from_its_pe_header() {
+        let mut exe = vec![0u8; 0x200];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        exe[0x88..0x8C].copy_from_slice(&GAME_PE_TIMESTAMP.to_le_bytes());
+        assert_eq!(pe_timestamp_of(&exe), Some(GAME_PE_TIMESTAMP));
+        let dir = std::env::temp_dir().join(format!("vimp-pe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.exe");
+        std::fs::write(&good, &exe).unwrap();
+        assert_eq!(game_build_warning(&good), None);
+        exe[0x88..0x8C].copy_from_slice(&1_800_000_000u32.to_le_bytes());
+        let other = dir.join("other.exe");
+        std::fs::write(&other, &exe).unwrap();
+        assert!(game_build_warning(&other).is_some_and(|w| w.contains("1800000000")));
+        // Not a program, cut short, or a header pointing outside: nothing read, no warning.
+        assert_eq!(pe_timestamp_of(b"not a program"), None);
+        assert_eq!(pe_timestamp_of(&exe[..0x84]), None);
+        let mut bad = exe.clone();
+        bad[0x3C..0x40].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        assert_eq!(pe_timestamp_of(&bad), None);
+        assert_eq!(game_build_warning(&dir.join("missing.exe")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     #[test]

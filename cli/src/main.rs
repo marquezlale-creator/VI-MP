@@ -631,6 +631,13 @@ fn cmd_status(ctx: &Ctx, a: &mut Args) -> ExitCode {
         if rt.loader {
             println!("{}: ViceHook's loader {loader}", loader_path(&rt).display());
         }
+        if let Ok(game) = game_exe(ctx, &rt, None) {
+            match runtime::game_build_warning(&game) {
+                Some(w) => println!("warning: {w}"),
+                None if runtime::pe_timestamp(&game).is_some() => println!("{}: game build 1.0.2.1", game.display()),
+                None => {}
+            }
+        }
     }
     if installed {
         ExitCode::SUCCESS
@@ -924,6 +931,9 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         Ok(g) => g,
         Err(e) => return fail(e),
     };
+    if let Some(w) = runtime::game_build_warning(&game) {
+        eprintln!("warning: {w}");
+    }
 
     // The environment: what we were given (a launcher's LARP_*), then the flags, then VI:MP's. The common names
     // (DATA_DIR...) become the layer's (LARP_DATA_DIR, DARNER_DATA_DIR, VICTORY_DATA_DIR); a flag the layer has
