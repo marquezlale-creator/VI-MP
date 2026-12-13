@@ -94,3 +94,76 @@ fn a_downed_player_is_revived_by_someone_near_or_gets_up_alone() {
     }
     assert_eq!(got, vec![(1, "revive:up".to_string())]);
 }
+
+fn chat(rt: &mut Runtime) -> Vec<(i32, String)> {
+    rt.take_out()
+        .into_iter()
+        .filter_map(|o| match o {
+            Out::Chat { target, line } => Some((target, line)),
+            Out::Print(p) if p.contains("error") => panic!("{p}"),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs the resource's threads for `ms` (its race loop looks every 200 ms).
+fn run(rt: &mut Runtime, ms: u64) -> Vec<(i32, String)> {
+    let mut got = Vec::new();
+    for _ in 0..ms / 50 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        rt.tick();
+        got.extend(chat(rt));
+    }
+    got
+}
+
+#[test]
+fn a_race_is_judged_by_the_server_checkpoint_by_checkpoint() {
+    let mut rt = start("races", &[("races_countdown", "0")]);
+    player(&mut rt, 1, 0.0, 0);
+    player(&mut rt, 2, 0.0, 0);
+    player(&mut rt, 3, 0.0, 0);
+    // Ana records a track of three points along x.
+    for x in [50.0, 100.0, 150.0] {
+        rt.set_player_pos(1, Some([x, 0.0, 0.0]));
+        rt.command("race record docks", 1);
+    }
+    let said = chat(&mut rt);
+    assert!(said.iter().any(|(t, l)| *t == 1 && l.contains("docks: checkpoint 3")), "{said:?}");
+    rt.command("race record docks", 2);
+    assert!(chat(&mut rt).iter().any(|(t, l)| *t == 2 && l.contains("someone else's track")), "only its maker adds points");
+    // Ana and Beto race; Caro joins too, then teleports.
+    for id in [1, 2, 3] {
+        rt.set_player_pos(id, Some([0.0, 0.0, 0.0]));
+        rt.command("race join docks", id);
+    }
+    rt.command("race start", 2);
+    assert!(chat(&mut rt).iter().any(|(t, l)| *t == 2 && l.contains("only the one who opened")));
+    rt.command("race start", 1);
+    run(&mut rt, 300);
+    // A checkpoint out of order does not count: Beto goes to the last one first.
+    rt.set_player_pos(2, Some([140.0, 0.0, 0.0]));
+    rt.set_player_pos(3, Some([5000.0, 0.0, 0.0]));
+    let said = run(&mut rt, 400);
+    assert!(said.iter().any(|(t, l)| *t == 3 && l.contains("Out of the race")), "a teleport is out: {said:?}");
+    let mut all = said.clone();
+    for x in [50.0, 100.0, 150.0] {
+        rt.set_player_pos(1, Some([x + 3.0, 0.0, 0.0]));
+        all.extend(run(&mut rt, 300));
+    }
+    rt.set_player_pos(2, Some([120.0, 0.0, 0.0]));
+    all.extend(run(&mut rt, 300));
+    for x in [50.0, 100.0, 150.0] {
+        rt.set_player_pos(2, Some([x, 4.0, 0.0]));
+        all.extend(run(&mut rt, 300));
+    }
+    all.extend(run(&mut rt, 400));
+    let results: Vec<&String> = all.iter().filter(|(t, l)| *t == 1 && l.starts_with("race: docks: ")).map(|(_, l)| l).collect();
+    assert_eq!(results.len(), 1, "{all:?}");
+    let r = results[0];
+    let (ana, beto) = (r.find("1. P1").expect(r), r.find("2. P2").expect(r));
+    assert!(ana < beto && r.contains("P3 out"), "{r}");
+    // The track is kept; the race is over.
+    rt.command("race list", 2);
+    assert!(chat(&mut rt).iter().any(|(_, l)| l.contains("docks (3 points)")));
+}

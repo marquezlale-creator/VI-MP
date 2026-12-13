@@ -86,7 +86,7 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 | Discord status: `SetRichPresence`, `SetDiscordAppId`, `SetDiscordRichPresence*` (shown by the launcher) | `cli/src/discord.rs`, `client/status.h` |
 | PvP state in each player's state bag (`pvpPassive`, `pvpTeam`) | `server/src/lib.rs` |
 | `worldsync`: one clock and weather for everyone, optional weather cycle | `testdata/example/resources/worldsync` |
-| `wantedshare` and `revive` (optional resources; server side tested, client not tried in the game) | `testdata/example/resources` |
+| `wantedshare`, `revive` and `races` (optional resources; server side tested, client not tried in the game) | `testdata/example/resources` |
 | `vimpkey:`: a signed player key nobody can replay; join codes (`vimp code`) | `proto/src/identity.rs`, `proto/src/joincode.rs` |
 
 **Tools and operations**
@@ -122,5 +122,4 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    (`docs/UPDATES.md`).
 5. **Server-made entities**: done for vehicles, people and objects (`CreateVehicle`, `CreatePed`, `CreateObject`,
    FIVEM-COMPAT.md); the copies in the game are made with ViceHook's spawn functions and need trying in the game.
-6. **Client gameplay** that only the game can test: races and language
-   packs for the launcher.
+6. **Races**: done as the optional resource `races` (docs/RESOURCES.md); its blips need trying in the game.
