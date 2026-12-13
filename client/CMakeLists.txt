@@ -104,7 +104,7 @@ add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 add_library(vimp SHARED vimp.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
-target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm)
+target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm bcrypt)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
 target_compile_definitions(vimp PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 set_target_properties(vimp PROPERTIES SUFFIX ".asi")

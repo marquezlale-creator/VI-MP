@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 
 #include "nui.h"
 
@@ -20,6 +21,13 @@ enum : uint8_t { TO_FILE = 1, TO_PAGE = 2, TO_DROP = 3, TO_MESSAGE = 4, TO_FOCUS
 std::string g_exe;
 void (*g_log)(const char*) = nullptr;
 SOCKET g_listen = INVALID_SOCKET, g_sock = INVALID_SOCKET;
+// A secret for this page window (random, 128 bits), given on its command line: the first frame on the socket must
+// be its HELLO with it, or the connection is closed. Until then nothing is sent, so another local program that
+// connects first neither gets the pages' files nor can call RegisterNUICallback. (Idea from ViceM's launcher
+// channel, gated on its own process; written for VI:MP.)
+std::string g_token;
+bool g_verified = false;
+uint64_t g_acceptedAt = 0;
 HANDLE g_proc = nullptr;
 DWORD g_procId = 0;
 bool g_failed = false;     // the helper could not start: no pages this session (said once)
@@ -85,9 +93,19 @@ void start() {
     }
     u_long nb = 1;
     ioctlsocket(g_listen, FIONBIO, &nb);
+    unsigned char rnd[16] = {};
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(nullptr, rnd, sizeof rnd, BCRYPT_USE_SYSTEM_PREFERRED_RNG))) {
+        g_failed = true;
+        log("no random numbers from Windows for the page window's secret; pages stay off");
+        return;
+    }
+    static const char* hexd = "0123456789abcdef";
+    g_token.clear();
+    for (unsigned char c : rnd) { g_token += hexd[c >> 4]; g_token += hexd[c & 15]; }
+    g_verified = false;
     char cmd[1024];
-    snprintf(cmd, sizeof cmd, "\"%s\" nui --port %u --hwnd %llu --pid %lu", g_exe.c_str(), ntohs(a.sin_port),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(best.first)), GetCurrentProcessId());
+    snprintf(cmd, sizeof cmd, "\"%s\" nui --port %u --hwnd %llu --pid %lu --token %s", g_exe.c_str(), ntohs(a.sin_port),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(best.first)), GetCurrentProcessId(), g_token.c_str());
     STARTUPINFOA si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
@@ -99,7 +117,7 @@ void start() {
     CloseHandle(pi.hThread);
     g_proc = pi.hProcess;
     g_procId = pi.dwProcessId;
-    log(std::string("started the page window: ") + cmd);
+    log("started the page window: " + g_exe + " nui --port " + std::to_string(ntohs(a.sin_port)) + " (secret not logged)");
 }
 
 void closeAll(const char* why) {
@@ -192,11 +210,19 @@ void poll(const std::function<void(const std::string&, const std::string&, const
         BOOL nd = TRUE;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nd), sizeof nd);
         g_sock = s;
-        closesocket(g_listen);
-        g_listen = INVALID_SOCKET;
-        log("the page window connected");
+        g_verified = false;
+        g_acceptedAt = GetTickCount64();
+        g_in.clear();
     }
-    while (!g_out.empty()) {
+    // A connection that does not say the secret within 10 s: closed, and the port listens again.
+    if (!g_verified && GetTickCount64() - g_acceptedAt > 10000) {
+        log("a local connection did not say the page window's secret: closed");
+        closesocket(g_sock);
+        g_sock = INVALID_SOCKET;
+        g_in.clear();
+        return;
+    }
+    while (g_verified && !g_out.empty()) {
         int sent = send(g_sock, g_out.data(), static_cast<int>(std::min<size_t>(g_out.size(), 1 << 20)), 0);
         if (sent > 0) {
             g_out.erase(0, static_cast<size_t>(sent));
@@ -228,7 +254,22 @@ void poll(const std::function<void(const std::string&, const std::string&, const
         uint8_t kind = n ? static_cast<uint8_t>(*p) : 0;
         ++p;
         if (n) --n;
-        if (kind == FROM_CALL) {
+        if (!g_verified) {
+            // The first frame: the page window's HELLO with our secret, or nothing more from this connection.
+            std::string tok;
+            if (kind == FROM_HELLO && takeField(p, n, tok) && tok == g_token) {
+                g_verified = true;
+                closesocket(g_listen);
+                g_listen = INVALID_SOCKET;
+                log("the page window connected and is ready");
+            } else {
+                log("a local connection without the page window's secret: closed");
+                closesocket(g_sock);
+                g_sock = INVALID_SOCKET;
+                g_in.clear();
+                return;
+            }
+        } else if (kind == FROM_CALL) {
             std::string res, name, body, id;
             if (takeField(p, n, res) && takeField(p, n, name) && takeField(p, n, body) && takeField(p, n, id))
                 call(res, name, body, static_cast<uint32_t>(strtoul(id.c_str(), nullptr, 10)));

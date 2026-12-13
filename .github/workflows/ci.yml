@@ -89,6 +89,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'vimp.asi configure failed' }
           cmake --build build/client --config Release --target vimp sha256_test filecache_test follow_test interp_test netlost_test
           if ($LASTEXITCODE) { throw 'vimp.asi build failed' }
+      - name: Rust on Windows (vimp.exe's window, nui and the rest only built there)
+        run: |
+          cargo check --workspace --locked
+          if ($LASTEXITCODE) { throw 'cargo check failed' }
       - name: Client tests (MSVC)
         run: |
           foreach ($t in 'sha256_test', 'filecache_test', 'follow_test', 'interp_test', 'netlost_test') {

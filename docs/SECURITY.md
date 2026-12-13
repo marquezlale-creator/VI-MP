@@ -182,6 +182,8 @@ A server answers anyone on the internet, and UDP's source address can be forged.
   farther than 100 km from the map's origin, are dropped, since each is relayed to everyone near.
 - **A game that pings but never acks** the reliable lane is put out ("network overflow") once 65 536 items wait for
   it, instead of the server keeping and resending them for good.
+- **Resource pages (NUI)**: the local socket between the game and the page window takes only the window the game
+  started (a random secret on its command line, checked before anything is sent; idea from ViceM).
 - **Server scripts** may run 50 million Lua instructions per call and hold 256 MB each (`docs/RESOURCES.md`).
 
 What was turned away is counted on the server's 10-second stats line. Ideas from GotTwoApples, gecko-vimp, SixM and

@@ -15,7 +15,8 @@ has, in a window of its own over the game (decision of 2026-12-10, see FIVEM-COM
    client keeps that as a file nobody reads.
 2. When such a resource starts, vimp.asi (`client/nui.cpp`) starts `vimp.exe nui` once: the `vimp.exe` that started
    the game says where it is (`VIMP_NUI_HOST`; `nui_host` in `vimp.ini` also works). It listens on a free local
-   port and hands it over with the game's window.
+   port and hands it over with the game's window. With it goes a random secret (`--token`): the window's first frame must carry it, or the game
+   closes the connection, so another program on the PC cannot read the pages' files or call their callbacks.
 3. `vimp nui` (`cli/src/nui.rs`) opens a borderless, transparent window owned by the game's window, on top of its
    client area, which it follows ten times a second. Every page is an iframe of one root page, served from memory
    at `http://nui.localhost/<resource>/<file>`.

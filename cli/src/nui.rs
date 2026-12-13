@@ -1,4 +1,4 @@
-//! `vimp nui --port P --hwnd H --pid PID`: resource web pages (FiveM's NUI) over the game.
+//! `vimp nui --port P --hwnd H --pid PID --token T`: resource web pages (FiveM's NUI) over the game.
 //!
 //! vimp.asi starts this when a resource with a `ui_page` starts (client/nui.cpp). It is a borderless,
 //! transparent WebView2 window owned by the game's window (so it stays above it, and hides with it), kept
@@ -95,6 +95,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let port: u16 = arg("--port").and_then(|p| p.parse().ok()).ok_or("nui: --port is needed")?;
     let game: isize = arg("--hwnd").and_then(|h| h.parse::<u64>().ok()).unwrap_or(0) as isize;
     let pid: u32 = arg("--pid").and_then(|p| p.parse().ok()).unwrap_or(0);
+    // The game's secret for this window: our HELLO carries it, or the game closes the socket (client/nui.cpp).
+    let token = arg("--token").unwrap_or_default();
 
     let stream = TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("nui: cannot reach the game: {e}"))?;
     let _ = stream.set_nodelay(true);
@@ -187,7 +189,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .with_url("http://nui.localhost/")
         .build(&window)
         .map_err(|e| format!("nui: cannot start WebView2 (is the WebView2 runtime installed?): {e}"))?;
-    send(&writer, FROM_HELLO, &[]);
+    send(&writer, FROM_HELLO, &[token.as_bytes()]);
 
     let mut last = (0, 0, 0, 0);
     let mut kb_focus = false;
