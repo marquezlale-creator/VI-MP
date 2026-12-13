@@ -45,6 +45,25 @@ int main() {
         check(w.step(5000, 0, true, after, count) == SHOW, "joined but never heard (cannot happen): the box");
         check(w.step(5000, 6000, true, after, count) == BACK, "news stamped after now (clock): not silent");
     }
+    {
+        Retry r;
+        check(!r.due(1000), "conn_lost_retry: nothing before it starts");
+        r.start(10000, 25);  // seed 25: exactly the base (75 + 25 = 100 %)
+        check(!r.due(11999) && r.due(12000), "the first try 2 s after leaving");
+        uint64_t now = 12000, gaps[6];
+        for (int i = 0; i < 6; ++i) {
+            r.tried(now, 25);
+            gaps[i] = r.next - now;
+            now = r.next;
+        }
+        check(gaps[0] == 4000 && gaps[1] == 8000 && gaps[2] == 16000 && gaps[3] == 30000 && gaps[5] == 30000, "4, 8, 16, then 30 s at most");
+        Retry a, b;
+        a.start(0, 0);
+        b.start(0, 50);
+        check(a.next == 1500 && b.next == 2500, "a quarter more or less, by the seed");
+        r.stop();
+        check(!r.due(1u << 30), "stopped: no more tries");
+    }
     std::printf("%s\n", g_fail ? "SOME CHECKS FAILED" : "all checks passed");
     return g_fail ? 1 : 0;
 }

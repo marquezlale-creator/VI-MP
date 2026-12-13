@@ -10,6 +10,8 @@
 // countdown box and closing the game when the server is gone), GPL-3.0-or-later, Copyright (c) elaaabozak and the
 // VI-MP contributors. Changed: written as a state machine of its own, the box shows after a few seconds of silence
 // on our UDP link (not a lost TCP connection), and at 0 we disconnect and stay in the game unless conn_lost_quit=1.
+// conn_lost_retry=1 (Retry below): after that, try to join again, waiting 2, 4, 8, 16 then 30 s between tries (each a
+// quarter more or less, so a crowd that lost a server does not come back all at once); the idea comes from Kerosene.
 #pragma once
 #include <cstdint>
 
@@ -55,6 +57,34 @@ struct Watch {
         if (!lostSince || !countdownMs || now < lostSince) return 1.0f;
         uint64_t gone = now - lostSince;
         return gone >= countdownMs ? 0.0f : 1.0f - static_cast<float>(gone) / static_cast<float>(countdownMs);
+    }
+};
+
+// conn_lost_retry=1: when to try to join again after we left. `seed`: any number that differs between games (the
+// jitter), e.g. a session number.
+struct Retry {
+    uint64_t next = 0;  // when the next try is due (0: not retrying)
+    int tries = 0;
+
+    uint64_t delayMs(uint32_t seed) const {
+        int shift = tries < 4 ? tries : 4;
+        uint64_t base = 2000ull << shift;
+        if (base > 30000) base = 30000;
+        return base * (75 + seed % 51) / 100;  // 75 % to 125 %
+    }
+    void start(uint64_t now, uint32_t seed) {
+        tries = 0;
+        next = now + delayMs(seed);
+    }
+    bool due(uint64_t now) const { return next && now >= next; }
+    // A try was made now: the next one, later.
+    void tried(uint64_t now, uint32_t seed) {
+        ++tries;
+        next = now + delayMs(seed);
+    }
+    void stop() {
+        next = 0;
+        tries = 0;
     }
 };
 

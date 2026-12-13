@@ -222,6 +222,7 @@ struct Settings {
     int connLostAfterMs = 3000;              // conn_lost_after: seconds of silence before the box shows (0: never)
     int connLostSeconds = 15;                // conn_lost_countdown: seconds the box counts down before we disconnect
     bool connLostQuit = false;               // conn_lost_quit=1: the game closes at 0, as elaaabozak's VI-MP does
+    bool connLostRetry = false;              // conn_lost_retry=1: after 0, try to join again (2, 4, 8, 16, 30 s apart)
     // Blows that hurt (combat.h, combatsync.h).
     bool meleeBlame = true;                  // melee_blame=0: a punch needs the game's damage record, as before
     int meleeReact = 1;                      // melee_react=1: a blow taken is felt (a cry, a small push); 0 nothing
@@ -569,6 +570,7 @@ void loadSettings() {
     g_cfg.connLostAfterMs = std::max(0, std::min(60, std::atoi(iniString("conn_lost_after", "3").c_str()))) * 1000;
     g_cfg.connLostSeconds = std::max(1, std::min(300, std::atoi(iniString("conn_lost_countdown", "15").c_str())));
     g_cfg.connLostQuit = iniString("conn_lost_quit", "0") == "1";
+    g_cfg.connLostRetry = iniString("conn_lost_retry", "0") == "1";
     g_cfg.meleeBlame = iniString("melee_blame", "1") != "0";
     g_cfg.meleeReact = iniString("melee_react", "1") == "0" ? 0 : 1;
     g_cfg.weaponDropSync = iniString("weapon_drop_sync", "1") != "0";
@@ -933,6 +935,8 @@ uint64_t g_token = 0, g_lastRebind = 0;
 uint64_t g_lastHeard = 0;
 bool g_everJoined = false;
 netlost::Watch g_lost;
+netlost::Retry g_retry;  // conn_lost_retry=1: when to try to join again after we left
+uint64_t g_retryUntil = 0;  // and until when HELLOs go after a try (the CHALLENGE and its answer fit in it)
 uint64_t g_lostAt = 0;  // when we left at the end of the countdown (the box stays a while)
 std::atomic<bool> g_keepAlive{true};
 std::string g_refused;
@@ -1874,6 +1878,11 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         g_lastFromServer = now;
         g_everJoined = true;
         g_connecting.clear();
+        if (g_lost.dropped) {  // back after we left (conn_lost_retry=1)
+            logf("net: joined again after %d tr%s", g_retry.tries + 1, g_retry.tries ? "ies" : "y");
+            g_lost = netlost::Watch{};
+            g_retry.stop();
+        }
         if (g_myId != id) {
             g_myId = id;
             // A new session: the server sends the resources again once we say we run scripts.
@@ -5529,6 +5538,11 @@ void netDisconnect(uint64_t now) {
     drops::reset();
     logsend::reset();
     g_lostAt = now;
+    g_haveSalt = false;
+    if (g_cfg.connLostRetry && !g_cfg.connLostQuit) {
+        g_retry.start(now, static_cast<uint32_t>(newSession()));
+        logf("net: trying to join again in %llu s (conn_lost_retry=1)", (unsigned long long)((g_retry.next - now) / 1000));
+    }
     if (g_cfg.connLostQuit) {
         logf("net: closing the game");
         TerminateProcess(GetCurrentProcess(), 0);
@@ -5630,7 +5644,15 @@ void tickBody() {
     default:
         break;
     }
-    if (g_myId < 0 && g_refused.empty() && !g_lost.dropped && now - g_lastHello >= 1000) {
+    // conn_lost_retry=1: after we left, one HELLO at each try (more follow at once if the server answers).
+    const bool retryNow = g_lost.dropped && g_cfg.connLostRetry && g_retry.due(now);
+    if (retryNow) {
+        logf("net: trying to join again (try %d)", g_retry.tries + 1);
+        g_retry.tried(now, static_cast<uint32_t>(newSession()));
+        g_retryUntil = now + 5000;
+        g_lastHello = 0;
+    }
+    if (g_myId < 0 && g_refused.empty() && (!g_lost.dropped || now < g_retryUntil) && now - g_lastHello >= 1000) {
         Writer w(HELLO);
         w.put<uint16_t>(kVersion);
         w.str(g_cfg.name);

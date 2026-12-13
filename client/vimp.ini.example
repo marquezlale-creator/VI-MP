@@ -11,6 +11,9 @@ name=
 conn_lost_after=3
 conn_lost_countdown=15
 conn_lost_quit=0
+; conn_lost_retry=1: after the countdown, try to join the same server again, 2, 4, 8, 16, then 30 s apart, until it
+; answers (the badge says "Disconnected" meanwhile). Off by default.
+conn_lost_retry=0
 ; The ped the others see you as: auto (your own ped's model, Jason or Lucia included) or a 64-bit key (hex).
 model=auto
 ; What to show a player whose model can't be created here (logged "can't be made here"). Jason and Lucia can: their
