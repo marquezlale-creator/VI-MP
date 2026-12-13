@@ -180,6 +180,8 @@ struct Host {
     /// SetResourceKvp and the rest on the server (`kvp`), and when they were last handed to the disk.
     kvp: Kvp,
     kvp_flushed: Option<Instant>,
+    /// The resources' database (`db`, oxmysql's surface); None: off.
+    db: Option<crate::db::Db>,
 }
 
 /// Server KVP is written at most this often (and when a resource stops, and on `quit`).
@@ -384,6 +386,23 @@ impl Runtime {
                 }
                 h.lock().unwrap().out.push(Out::Resource { verb, name: Some(name.trim().to_string()) });
                 Ok(true)
+            })?,
+        )?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "db_submit",
+            lua.create_function(move |_, (mode, what, params): (String, Value, Value)| {
+                let Some(mode) = crate::db::Mode::parse(&mode) else { return Ok((None, Some(format!("no such query kind {mode}")))) };
+                let stmts = match db_stmts(mode, &what, &params) {
+                    Ok(s) => s,
+                    Err(e) => return Ok((None, Some(e))),
+                };
+                let mut h = h.lock().unwrap();
+                let Some(db) = h.db.as_mut() else { return Ok((None, Some("this server has no database (vimp_sql off)".into()))) };
+                Ok(match db.submit(&r, mode, stmts) {
+                    Ok(id) => (Some(id as i64), None),
+                    Err(e) => (None, Some(e)),
+                })
             })?,
         )?;
         let (h, r) = (host.clone(), res.clone());
@@ -780,6 +799,10 @@ impl Runtime {
             return Err(format!("{}: prelude: {e}", r.name));
         }
         for f in r.server_files() {
+            // oxmysql's library: the server's own database gives MySQL.* already (unless a real oxmysql runs).
+            if f == "@oxmysql/lib/MySQL.lua" && self.host.lock().unwrap().db.is_some() && !self.is_started("oxmysql") {
+                continue;
+            }
             if f.ends_with(".js") {
                 self.print(format!("[{}] {f}: JS scripts are not supported yet, skipped", r.name));
                 continue;
@@ -1089,8 +1112,11 @@ impl Runtime {
         self.host.lock().unwrap().convars.iter().filter(|(_, v)| v.1).map(|(k, v)| (k.clone(), v.0.clone())).collect()
     }
 
-    /// Wakes the threads that are due, in every resource; at most once a second, hands changed KVP to the disk.
+    /// Wakes the threads that are due, in every resource; hands the database's answers to who asked; at most once a
+    /// second, hands changed KVP to the disk.
     pub fn tick(&mut self) {
+        let answers = self.host.lock().unwrap().db.as_mut().map(|d| d.poll()).unwrap_or_default();
+        self.deliver_db(answers);
         Self::broadcast(&self.host, &self.vms, "__vimp_tick", |_| Ok(MultiValue::new()));
         let mut h = self.host.lock().unwrap();
         if h.kvp_flushed.is_none_or(|t| t.elapsed() >= KVP_FLUSH_EVERY) {
@@ -1098,6 +1124,34 @@ impl Runtime {
             h.kvp.flush();
             let errors = h.kvp.take_errors();
             h.out.extend(errors.into_iter().map(Out::Print));
+        }
+    }
+
+    /// The resources' database in `path` (`vimp_sql`, beside server.cfg): `MySQL.*` and `exports.oxmysql` use it.
+    pub fn set_db_path(&mut self, path: PathBuf) {
+        self.host.lock().unwrap().db = Some(crate::db::Db::new(path));
+    }
+
+    /// Waits for the database's answers (tests).
+    pub fn db_settle(&mut self) {
+        let answers = self.host.lock().unwrap().db.as_mut().map(|d| d.wait(std::time::Duration::from_secs(10))).unwrap_or_default();
+        self.deliver_db(answers);
+    }
+
+    /// The database's answers to the resources that asked (a stopped resource's are dropped).
+    fn deliver_db(&mut self, answers: Vec<crate::db::Answer>) {
+        for (id, res, result) in answers {
+            let Some(lua) = Self::lua_of(&self.vms, &res) else { continue };
+            let r = entered(&lua, || -> mlua::Result<()> {
+                let f: Function = lua.globals().get("__vimp_db_reply")?;
+                match result {
+                    Ok(o) => f.call::<()>((id as i64, true, outcome_to_lua(&lua, o)?)),
+                    Err(e) => f.call::<()>((id as i64, false, e)),
+                }
+            });
+            if let Err(e) = r {
+                self.print(format!("[{res}] error: {e}"));
+            }
         }
     }
 
@@ -1159,6 +1213,120 @@ fn chat_lines(lua: &Lua, packed: &[u8]) -> Vec<String> {
 /// One string argument, packed as an argument list.
 /// msgpack of [sender, {damageType = 3, hitGlobalId = target, hitGlobalIds = {target}, weaponDamage = damage,
 /// weaponType = weapon, willKill = false}]: FiveM's weaponDamageEvent arguments, with the fields VI:MP has.
+/// A Lua value as a database parameter: nil, booleans (1/0), numbers, strings (blobs when not UTF-8).
+fn db_value(v: &Value) -> Result<crate::db::Value, String> {
+    use crate::db::Value as V;
+    Ok(match v {
+        Value::Nil => V::Null,
+        Value::Boolean(b) => V::Int(*b as i64),
+        Value::Integer(i) => V::Int(*i),
+        Value::Number(n) => V::Real(*n),
+        Value::String(s) => match s.to_str() {
+            Ok(t) => V::Text(t.to_string()),
+            Err(_) => V::Blob(s.as_bytes().to_vec()),
+        },
+        Value::LightUserData(_) => V::Null,  // json.null
+        other => return Err(format!("a {} as a query parameter (json.encode a table first)", other.type_name())),
+    })
+}
+
+/// A parameters table: its list part in order (`?`), its string keys by name (`@name`, `:name`).
+fn db_params(v: &Value) -> Result<(Vec<crate::db::Value>, Vec<(String, crate::db::Value)>), String> {
+    let mut list = Vec::new();
+    let mut named = Vec::new();
+    if let Value::Table(t) = v {
+        for i in 1..=t.raw_len() {
+            list.push(db_value(&t.raw_get::<Value>(i).map_err(|e| e.to_string())?)?);
+        }
+        for pair in t.pairs::<Value, Value>() {
+            let (k, val) = pair.map_err(|e| e.to_string())?;
+            if let Value::String(k) = k {
+                named.push((k.to_string_lossy(), db_value(&val)?));
+            }
+        }
+    }
+    Ok((list, named))
+}
+
+/// The statements of a call: one, or (a transaction) a list of SQL strings sharing `params`, or of tables
+/// `{ query = sql, values = params }` (also `parameters`, or `{ sql, params }`).
+fn db_stmts(mode: crate::db::Mode, what: &Value, params: &Value) -> Result<Vec<crate::db::Stmt>, String> {
+    use crate::db::Stmt;
+    let stmt = |sql: String, p: &Value| -> Result<Stmt, String> {
+        let (list, named) = db_params(p)?;
+        Ok(Stmt { sql, list, named })
+    };
+    match (mode, what) {
+        (crate::db::Mode::Transaction, Value::Table(t)) => {
+            let mut out = Vec::new();
+            for i in 1..=t.raw_len() {
+                match t.raw_get::<Value>(i).map_err(|e| e.to_string())? {
+                    Value::String(s) => out.push(stmt(s.to_string_lossy(), params)?),
+                    Value::Table(q) => {
+                        let sql: Option<String> = q.get("query").ok().flatten().or_else(|| q.raw_get(1).ok().flatten());
+                        let p: Value = [q.get::<Value>("values"), q.get::<Value>("parameters"), q.raw_get::<Value>(2)]
+                            .into_iter()
+                            .filter_map(|v| v.ok())
+                            .find(|v| !v.is_nil())
+                            .unwrap_or(Value::Nil);
+                        out.push(stmt(sql.ok_or("a transaction query with no SQL")?, &p)?);
+                    }
+                    _ => return Err("a transaction takes a list of queries".into()),
+                }
+            }
+            Ok(out)
+        }
+        (_, Value::String(s)) => Ok(vec![stmt(s.to_string_lossy(), params)?]),
+        _ => Err("a query must be a string".into()),
+    }
+}
+
+fn db_lua(lua: &Lua, v: crate::db::Value) -> mlua::Result<Value> {
+    use crate::db::Value as V;
+    Ok(match v {
+        V::Null => Value::Nil,
+        V::Int(i) => Value::Integer(i),
+        V::Real(r) => Value::Number(r),
+        V::Text(t) => Value::String(lua.create_string(&t)?),
+        V::Blob(b) => Value::String(lua.create_string(&b)?),
+    })
+}
+
+fn db_row(lua: &Lua, row: crate::db::Row) -> mlua::Result<mlua::Table> {
+    let t = lua.create_table()?;
+    for (k, v) in row {
+        t.set(k, db_lua(lua, v)?)?;
+    }
+    Ok(t)
+}
+
+/// A database answer as oxmysql gives it to Lua.
+fn outcome_to_lua(lua: &Lua, o: crate::db::Outcome) -> mlua::Result<Value> {
+    use crate::db::Outcome as O;
+    Ok(match o {
+        O::Rows(rows) => {
+            let t = lua.create_table()?;
+            for (i, r) in rows.into_iter().enumerate() {
+                t.raw_set(i + 1, db_row(lua, r)?)?;
+            }
+            Value::Table(t)
+        }
+        O::Changed { affected, insert_id } => {
+            let t = lua.create_table()?;
+            t.set("affectedRows", affected as i64)?;
+            t.set("insertId", insert_id)?;
+            t.set("changedRows", affected as i64)?;
+            Value::Table(t)
+        }
+        O::Row(Some(r)) => Value::Table(db_row(lua, r)?),
+        O::Row(None) => Value::Nil,
+        O::Scalar(v) => db_lua(lua, v)?,
+        O::Insert(id) => Value::Integer(id),
+        O::Affected(n) => Value::Integer(n as i64),
+        O::Done(b) => Value::Boolean(b),
+    })
+}
+
 /// msgpack, by hand: a positive integer.
 fn mp_uint(v: u64, out: &mut Vec<u8>) {
     if v < 128 {
@@ -1558,6 +1726,64 @@ mod tests {
         let p = prints(&mut rt);
         assert!(p.iter().any(|l| l.contains("player:5 pvpPassive true team 3")), "{p:#?}");
         assert!(rt.replicated_state().iter().any(|(b, k, v)| b == "player:5" && k == "pvpPassive" && v == &[0xc3]));
+    }
+
+    #[test]
+    fn resources_use_the_database_as_they_use_oxmysql() {
+        let root = tmp("oxmysql");
+        let r = res(
+            &root,
+            "bank",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_scripts { '@oxmysql/lib/MySQL.lua', 's.lua' }\n"),
+                (
+                    "s.lua",
+                    r#"
+                    CreateThread(function()
+                        MySQL.query.await('CREATE TABLE users (id INTEGER PRIMARY KEY, identifier TEXT, money INTEGER)')
+                        local id = MySQL.insert.await('INSERT INTO users (identifier, money) VALUES (?, ?)', { 'license:ana', 100 })
+                        MySQL.insert.await('INSERT INTO users (identifier, money) VALUES (@id, @money)', { ['@id'] = 'license:eva', ['@money'] = 7 })
+                        local changed = MySQL.update.await('UPDATE users SET money = money + ? WHERE identifier = ?', { 50, 'license:ana' })
+                        local money = MySQL.scalar.await('SELECT money FROM users WHERE id = ?', { id })
+                        local row = MySQL.single.await('SELECT identifier, money FROM users WHERE money < 10')
+                        local all = MySQL.query.await('SELECT * FROM users ORDER BY id')
+                        print(('db id=%s changed=%s money=%s single=%s/%s rows=%d'):format(id, changed, money, row.identifier, row.money, #all))
+                        local ok = MySQL.transaction.await({ { query = 'UPDATE users SET money = 0 WHERE id = ?', values = { 1 } }, 'INSERT INTO nope VALUES (1)' })
+                        print('transaction ' .. tostring(ok) .. ' money ' .. MySQL.scalar.await('SELECT money FROM users WHERE id = 1'))
+                    end)
+                    RegisterNetEvent('legacy', function()
+                        exports.oxmysql:scalar('SELECT COUNT(*) FROM users', {}, function(n) print('exports count ' .. n) end)
+                        MySQL.Async.fetchAll('SELECT identifier FROM users WHERE id = @id', { ['@id'] = 2 }, function(rows) print('async ' .. rows[1].identifier) end)
+                        MySQL.query('SELEC broken', function(r) print('broken gave ' .. tostring(r)) end)
+                        MySQL.transaction({ 'INSERT INTO nope VALUES (1)' }, function(ok) print('callback transaction ' .. tostring(ok)) end)
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let mut rt = Runtime::new(HashMap::new());
+        rt.set_db_path(":memory:".into());
+        rt.start(&r).unwrap();
+        // Each await is a round trip to the database thread: settle, then wake the thread, a few times.
+        for _ in 0..20 {
+            rt.db_settle();
+            rt.tick();
+        }
+        let p = prints(&mut rt);
+        assert!(!p.iter().any(|l| l.contains("MySQL.lua")), "the library line is skipped: {p:#?}");
+        assert!(p.iter().any(|l| l.contains("db id=1 changed=1 money=150 single=license:eva/7 rows=2")), "{p:#?}");
+        assert!(p.iter().any(|l| l.contains("transaction") && l.contains("money 150")), "a failed transaction changes nothing: {p:#?}");
+        rt.net_event(1, "legacy", &luaval_args(""));
+        for _ in 0..5 {
+            rt.db_settle();
+            rt.tick();
+        }
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("exports count 2")), "{p:#?}");
+        assert!(p.iter().any(|l| l.contains("async license:eva")), "{p:#?}");
+        assert!(p.iter().any(|l| l.contains("[oxmysql]") && l.contains("syntax")), "an error is printed: {p:#?}");
+        assert!(p.iter().any(|l| l.contains("broken gave nil")), "{p:#?}");
+        assert!(p.iter().any(|l| l.contains("callback transaction false")), "{p:#?}");
     }
 
     #[test]

@@ -8,6 +8,8 @@ license = "GPL-3.0-or-later"
 vimp-proto = { path = "../proto" }
 # The resources' server scripts: Lua 5.4 (FiveM's lua54), built from source (vendored).
 mlua = { version = "0.12", features = ["lua54", "vendored", "send"] }
+# Resources' database (server/src/db.rs): SQLite, built from source; hooks for the time limit and ATTACH refusal.
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 
 [build-dependencies]
 embed-resource = "3"

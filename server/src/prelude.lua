@@ -161,6 +161,84 @@ function Citizen.Await(p)
 	return p.value
 end
 
+-- ---- the resources' database (server): oxmysql's MySQL.*, mysql-async's MySQL.Async / MySQL.Sync ----------
+-- The host runs the SQL on a thread of its own (server/src/db.rs, SQLite); answers come back through
+-- __vimp_db_reply. A callback gets the result (nil on an error, which is printed); `.await` waits for it in a thread.
+if host.db_submit then
+	local calls = {}
+	function __vimp_db_reply(id, ok, result)
+		local cb = calls[id]
+		calls[id] = nil
+		if cb then spawn(function() cb(ok, result) end, nil) end
+	end
+	local function submit(kind, sql, params)
+		local id, err = host.db_submit(kind, sql, params)
+		if not id then error('[oxmysql] ' .. tostring(err), 3) end
+		return id
+	end
+	local function call(kind, sql, params, cb)
+		if type(params) == 'function' then params, cb = nil, params end
+		calls[submit(kind, sql, params)] = function(ok, r)
+			if not ok then
+				print('^1[oxmysql] ' .. tostring(r) .. '^0')
+				if kind == 'transaction' then r = false else r = nil end  -- oxmysql: false for a failed transaction
+			end
+			if cb then cb(r) end
+		end
+	end
+	local function await(kind, sql, params)
+		local p = promise.new()
+		calls[submit(kind, sql, params)] = function(ok, r)
+			if ok then
+				p:resolve(r)
+			elseif kind == 'transaction' then  -- oxmysql: a failed transaction is false, not an error
+				print('^1[oxmysql] ' .. tostring(r) .. '^0')
+				p:resolve(false)
+			else
+				p:reject('[oxmysql] ' .. tostring(r))
+			end
+		end
+		return Citizen.Await(p)
+	end
+	local function kind(k)
+		return setmetatable({ await = function(sql, params) return await(k, sql, params) end }, {
+			__call = function(_, sql, params, cb) return call(k, sql, params, cb) end,
+		})
+	end
+	MySQL = {
+		query = kind('query'), execute = kind('query'), single = kind('single'), scalar = kind('scalar'),
+		insert = kind('insert'), update = kind('update'), prepare = kind('prepare'), transaction = kind('transaction'),
+		rawExecute = kind('query'),
+		ready = function(cb) SetTimeout(0, cb) end,
+		isReady = function() return true end,
+		awaitConnection = function() return true end,
+	}
+	MySQL.Async = {
+		fetchAll = function(sql, p, cb) call('query', sql, p, cb) end,
+		fetchScalar = function(sql, p, cb) call('scalar', sql, p, cb) end,
+		fetchSingle = function(sql, p, cb) call('single', sql, p, cb) end,
+		execute = function(sql, p, cb) call('update', sql, p, cb) end,
+		insert = function(sql, p, cb) call('insert', sql, p, cb) end,
+		transaction = function(q, p, cb) call('transaction', q, p, cb) end,
+	}
+	MySQL.Sync = {
+		fetchAll = function(sql, p) return await('query', sql, p) end,
+		fetchScalar = function(sql, p) return await('scalar', sql, p) end,
+		fetchSingle = function(sql, p) return await('single', sql, p) end,
+		execute = function(sql, p) return await('update', sql, p) end,
+		insert = function(sql, p) return await('insert', sql, p) end,
+		transaction = function(q, p) return await('transaction', q, p) end,
+	}
+	-- exports.oxmysql:<name>(...) when no resource named oxmysql runs (prelude_compat looks here).
+	__vimp_oxmysql = {}
+	for _, k in ipairs({ 'query', 'execute', 'single', 'scalar', 'insert', 'update', 'prepare', 'transaction', 'rawExecute' }) do
+		__vimp_oxmysql[k] = function(sql, params, cb) return MySQL[k](sql, params, cb) end
+		__vimp_oxmysql[k .. '_async'] = function(sql, params) return MySQL[k].await(sql, params) end
+	end
+	__vimp_oxmysql.isReady = function() return true end
+	__vimp_oxmysql.awaitConnection = function() return true end
+end
+
 -- ---- function references -------------------------------------------------------------------------
 -- A function passed to another resource (or over the network) travels as "resource:id".
 local refs, nextRef = {}, 0

@@ -83,6 +83,10 @@ emt.__index = function(t, res)
 				if r[1] then return table.unpack(r, 2, r.n) end
 				local err = tostring(r[2])
 				if err:find('no such export', 1, true) or err:find('no such resource', 1, true) then
+					-- The server's own database stands in for oxmysql when no resource of that name runs.
+					if res == 'oxmysql' and __vimp_oxmysql and __vimp_oxmysql[name] then
+						return __vimp_oxmysql[name](table.unpack(args, 1, args.n))
+					end
 					local fn = fromEvent(res, name)
 					if fn then return fn(table.unpack(args, 1, args.n)) end
 					error(('No such export %s in resource %s'):format(name, res), 2)

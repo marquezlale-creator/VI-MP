@@ -325,6 +325,16 @@ fn load_resources(o: &Opts, core: &mut Core, public: &mut Vec<(String, String)>)
     let mut rt = Runtime::new(loaded.convars.clone());
     // Server KVP (SetResourceKvp...) in kvp/<resource>.json beside server.cfg.
     rt.set_kvp_dir(cfg_path.parent().unwrap_or(std::path::Path::new(".")).join("kvp"));
+    // The resources' database (MySQL.*, exports.oxmysql): SQLite in vimp_sql beside server.cfg ("off": none).
+    let sql = cfg.var("vimp_sql").map(str::trim).unwrap_or("vimp.sqlite3").to_string();
+    if !sql.is_empty() && !sql.eq_ignore_ascii_case("off") {
+        let path = cfg_path.parent().unwrap_or(std::path::Path::new(".")).join(&sql);
+        log(&format!("database: SQLite in {} (MySQL.*, exports.oxmysql; vimp_sql changes it)", path.display()));
+        if cfg.var("mysql_connection_string").is_some_and(|s| !s.trim().is_empty()) {
+            log("database: mysql_connection_string is not used: VI:MP keeps the resources' data in SQLite (vimp_sql)");
+        }
+        rt.set_db_path(path);
+    }
     let mut started = Vec::new();
     let mut s = Scripts { rt, mgr: Manager::new(root.clone(), Vec::new()) };
     for l in cfg.ignored.iter().filter(|l| is_ace(l)) {

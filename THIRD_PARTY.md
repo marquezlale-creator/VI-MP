@@ -21,6 +21,7 @@ the following.
 | ViceHook (Ethan Aldrich; `larp-support` branch by ACDevkit), https://github.com/ACDevkit/vicehook | MIT | `vimp.asi` is a ViceHook plugin; build ViceHook yourself. The overlay patch in `third_party/vicehook-patches` (shows over the game when it is not in front, repaints only what changed) is applied to the ViceHook.dll we ship. |
 | mlua and its dependencies (crates.io) | MIT | The server's Lua host; fetched by cargo (`Cargo.lock`). Its `mlua-sys` is the copy in `third_party/mlua-sys`. |
 | wry and tao (Tauri Programme within The Commons Conservancy), with their dependencies (crates.io) | MIT or Apache-2.0 | The `vimp.exe` window (WebView2); fetched by cargo (`Cargo.lock`). |
+| rusqlite (the rusqlite developers) and libsqlite3-sys (crates.io), with SQLite (public domain) built from source | MIT; SQLite is public domain | The resources' database (`server/src/db.rs`); fetched by cargo (`Cargo.lock`). |
 | embed-resource (nabijaczleweli) and its dependencies (crates.io) | MIT | Build tool that puts the icon into `vimp.exe`; fetched by cargo. |
 | Microsoft Edge WebView2 Runtime | Microsoft's runtime licence | Part of Windows 10 and 11; the window draws with it. Not included. |
 | libopus 1.5.2 (Xiph.Org Foundation and contributors), https://opus-codec.org | BSD-3-Clause | The voice chat's codec, built into `vimp.asi` from source. `tools/fetch-opus.ps1` downloads it into `third_party/opus` and checks its SHA-256. |
@@ -65,6 +66,17 @@ anew for VI:MP; no code from them was copied:
 | A CI check that no game data is in the repo | Sawgrass | `tools/check_no_game_data.py`, `.github/workflows/ci.yml` |
 | A hardened systemd service and UDP buffers | Menyoo DX12 (`docs/RELAY_HOSTING.md`, MIT) | `examples/systemd/` |
 | The game build checked by its PE timestamp | 4PlayersCoop (GPL-3.0) | `cli/src/runtime.rs` |
+| Voice: each listener hears its 8 nearest talkers | traidy2222/sixm | `server/src/lib.rs` (`voice`) |
+| One clock and weather for everyone, kept by the server | ReVIved-MP, traidy2222/sixm, gecko-vimp | `testdata/example/resources/worldsync` |
+| The password proved, never sent; a stateless connection cookie | ReVIved-MP, gecko-vimp | `proto/src/lib.rs`, `server/src/lib.rs`, `client/sha256.h` |
+| Far entities at a slower rate in a crowd | traidy2222/sixm | `server/src/lib.rs` (`crowd_tier`) |
+| UPnP port forwarding with double-NAT detection | traidy2222/sixm, GotTwoApples, Menyoo DX12 | `server/src/upnp.rs` |
+| A session kept across an address change (REBIND) | GotTwoApples | `proto`, `server/src/lib.rs`, `client/vimp.cpp` |
+| A bot that grades a server's sync | Kerosene (CC BY-NC-SA: idea only), gecko-vimp | `bot/src/audit.rs`, `tools/smoke.sh` |
+| Resource files kept between visits | gecko-vimp | `server/src/lib.rs`, `client/filecache.h`, `client/scripts.cpp` |
+| A secret on the local NUI socket | ViceM (AGPL: idea only) | `client/nui.cpp`, `cli/src/nui.rs` |
+| PvP state in each player's state bag | ReVIved-MP | `server/src/lib.rs`, `server/src/script.rs` |
+| A database with oxmysql's surface (worker thread, limits, ATTACH refused) | SixM | `server/src/db.rs`, `prelude.lua` |
 
 ## The game
 

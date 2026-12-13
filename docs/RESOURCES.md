@@ -79,6 +79,7 @@ The command runs once the script that asked has returned, so a resource may rest
 | Threads: CreateThread, Wait, SetTimeout, promise, Citizen.Await | done |
 | Exports between resources, function references | done |
 | Convars, commands, msgpack, json, vector2/3/4, GetHashKey | done |
+| Database: oxmysql's `MySQL.*` (callbacks and `.await`), `MySQL.Async`/`MySQL.Sync`, `exports.oxmysql` | done: SQLite in `vimp_sql` (`vimp.sqlite3` beside server.cfg), `server/src/db.rs`; see FIVEM-COMPAT.md decision 4 |
 | What the server knows of a player, in its state bag (replicated): `Player(id).state.pvpPassive` (passive mode now) and `pvpTeam` (0 none, 1-8), set on change | done (idea from ReVIved-MP) |
 | Server KVP: SetResourceKvp(Int/Float), GetResourceKvp*, DeleteResourceKvp, StartFindKvp/FindKvp/EndFindKvp | done: `kvp/<resource>.json` beside server.cfg (`server/src/kvp.rs`); `quit` in the console writes it before leaving |
 | State bags: Player(id).state, GlobalState, Entity(id).state, AddStateBagChangeHandler | done; replicated to clients |

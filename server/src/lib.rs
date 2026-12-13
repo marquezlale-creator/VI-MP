@@ -10,6 +10,7 @@ pub mod ace;
 pub mod admin;
 pub mod bans;
 pub mod combat;
+pub mod db;
 pub mod deferral;
 pub mod entities;
 pub mod drops;

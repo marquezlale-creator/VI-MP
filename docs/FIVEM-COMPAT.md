@@ -524,7 +524,13 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 3. **Population: a world with players only.** No shared traffic or pedestrians.
 4. **JavaScript: a native `oxmysql`.** The plan is an `oxmysql` resource of our own, written in Rust, with the same
    exports (`query`, `single`, `scalar`, `insert`, `update`, `prepare`, `transaction` and their `_async` variants,
-   plus `MySQL.*`). Not built yet. Technical debt noted: full Node, for txAdmin and server resources in JavaScript.
+   plus `MySQL.*`). **Done (2026-12-13)**, built into the server rather than as a resource: `MySQL.query/single/
+   scalar/insert/update/prepare/transaction` with callbacks and `.await`, mysql-async's `MySQL.Async`/`MySQL.Sync`,
+   and `exports.oxmysql:*` (and `*_async`) when no resource named oxmysql runs; `@oxmysql/lib/MySQL.lua` in a manifest
+   is skipped. The database is SQLite in `vimp_sql` (default `vimp.sqlite3`, beside server.cfg; `off` for none), on a
+   thread of its own, with `?`, `@name` and `:name` parameters, a 5 s limit per query, 10 000 rows, 64 waiting per
+   resource and ATTACH refused (`server/src/db.rs`; the design follows SixM's). SQL only MySQL speaks (ENGINE=...) does
+   not run. Technical debt noted: full Node, for txAdmin and server resources in JavaScript.
 5. **`GetGameName()` answers `fivem`.** Done, with `IsVimp()`.
 6. **Lua: CfxLua.** Done, with native vectors; see section 1.
 
