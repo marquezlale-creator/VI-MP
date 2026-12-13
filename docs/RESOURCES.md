@@ -24,11 +24,12 @@ to do without one.
 | `hardcap` | Refuses a player while the server holds `sv_maxclients` players, also when a script lowers it while the server runs |
 | `admin` | `/players` (ids, names, distance), `/tp <id\|name>`, `/bring <id\|name>`, `/announce <text>`. Each needs ACE `command.<name>`; `players` typed in the server window also shows licenses |
 | `sessionmanager` | `exports.sessionmanager:getSession()`, `GlobalState.sessionPlayers`, `session` in the server window, and an answer to the old `hostingSession` event |
+| `worldsync` | One time of day and one weather for everyone, kept by the server: `worldsync_time` ("08:30"), `worldsync_minute_ms` (2000 real ms per game minute), `worldsync_frozen`, `worldsync_weather` ("CLEAR"), `worldsync_transition` (seconds). `/time 18 30`, `/weather RAIN`, `/freezetime` with ACE `command.time`, `command.weather`, `command.freezetime`; exports `setTime`, `getTime`, `freezeTime`, `setWeather`, `getWeather`; `GlobalState.worldsync`. A game's clock is set only when it is more than 2 game minutes off. Remove its `ensure` when another resource (a trainer) sets the time. Ideas from ReVIved-MP, sixm and gecko-vimp |
 | `spawnmanager` | FiveM's exports (`addSpawnPoint`, `spawnPlayer`, `setAutoSpawn`...) for gamemodes that call them. It does nothing until a script uses it; a spawn point's model is not applied |
 
 `playerblips`, `hardcap`, `sessionmanager` and `spawnmanager` are adapted from vimp (gecko-vimp), GPL-3.0-or-later
 (`THIRD_PARTY.md`). Its other resources are not included: `chat` and `playernames` are part of VI:MP itself;
-`mapmanager` needs resource metadata on the client and `onResourceStarting`, which VI:MP does not have yet, and
+`mapmanager` needs resource metadata on the client (`onResourceStarting` exists now), and
 `basic-gamemode` needs `mapmanager`; `races` is driven by client commands, which cannot be typed in VI:MP's chat
 yet, and draws with natives VI:MP has no names for; `rconlog` logs chat lines through an event VI:MP's server does
 not raise.
