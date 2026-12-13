@@ -421,9 +421,10 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                         log(&format!("SetPlayerRoutingBucket: no player {id}"));
                     }
                 }
-                Out::CreateVehicle { net, model, pos, heading } => {
-                    if !core.create_script_vehicle(net, model, pos, heading, 0) {
-                        log(&format!("CreateVehicle: id {net} could not be made"));
+                Out::CreateVehicle { net, model, pos, heading, ped } => {
+                    let made = if ped { core.create_script_ped(net, model, pos, heading, 0) } else { core.create_script_vehicle(net, model, pos, heading, 0) };
+                    if !made {
+                        log(&format!("{}: id {net} could not be made", if ped { "CreatePed" } else { "CreateVehicle" }));
                     }
                 }
                 Out::DeleteEntity { net } => {

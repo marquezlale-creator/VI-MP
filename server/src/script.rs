@@ -56,8 +56,9 @@ pub enum Out {
     PlayerBucket { id: u16, bucket: i32 },
     /// SetEntityRoutingBucket (network id).
     EntityBucket { net: u16, bucket: i32 },
-    /// CreateVehicle on the server: a vehicle with this (script) network id, model key, place and heading.
-    CreateVehicle { net: u16, model: u64, pos: [f32; 3], heading: f32 },
+    /// CreateVehicle (or CreatePed, `ped`) on the server: an entity with this (script) network id, model key, place
+    /// and heading.
+    CreateVehicle { net: u16, model: u64, pos: [f32; 3], heading: f32, ped: bool },
     /// DeleteEntity of an entity a script made (or its resource stopped).
     DeleteEntity { net: u16 },
     /// `start`, `stop`, `restart`, `ensure` or `refresh` (`name` is None for refresh), already
@@ -406,7 +407,7 @@ impl Runtime {
         let (h, r) = (host.clone(), res.clone());
         t.set(
             "create_vehicle",
-            lua.create_function(move |_, (model, x, y, z, heading): (Value, f32, f32, f32, f32)| {
+            lua.create_function(move |_, (model, x, y, z, heading, ped): (Value, f32, f32, f32, f32, Option<bool>)| {
                 let model = match model {
                     Value::String(s) => vimp_proto::model::model_key(&s.to_string_lossy()),
                     Value::Integer(i) => i as u64,
@@ -430,7 +431,7 @@ impl Runtime {
                 }
                 let Some(net) = net else { return Ok(0) };
                 h.made.insert(net, r.clone());
-                h.out.push(Out::CreateVehicle { net, model, pos: [x, y, z], heading });
+                h.out.push(Out::CreateVehicle { net, model, pos: [x, y, z], heading, ped: ped.unwrap_or(false) });
                 Ok(net as i64)
             })?,
         )?;
@@ -1962,6 +1963,21 @@ mod tests {
         rt.stop("cars");
         let gone: Vec<u16> = rt.take_out().iter().filter_map(|o| if let Out::DeleteEntity { net } = o { Some(*net) } else { None }).collect();
         assert_eq!(gone, vec![made[1].0], "what is left goes with the resource");
+    }
+
+    #[test]
+    fn server_scripts_make_people() {
+        let root = tmp("mkped");
+        let r = res(&root, "npcs", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "local p = CreatePed(4, 'a_m_m_aa_bigshot_beachpop_mixed_high_00', vector3(1.0, 2.0, 3.0), 45.0)\nRegisterNetEvent('rm', function() DeletePed(p) end)\n")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        let out = rt.take_out();
+        let made: Vec<(u16, [f32; 3], f32, bool)> =
+            out.iter().filter_map(|o| if let Out::CreateVehicle { net, pos, heading, ped, .. } = o { Some((*net, *pos, *heading, *ped)) } else { None }).collect();
+        assert_eq!(made.len(), 1, "{out:?}");
+        assert_eq!((made[0].1, made[0].2, made[0].3), ([1.0, 2.0, 3.0], 45.0, true));
+        rt.net_event(1, "rm", &luaval_args(""));
+        assert!(rt.take_out().iter().any(|o| matches!(o, Out::DeleteEntity { net } if *net == made[0].0)));
     }
 
     #[test]

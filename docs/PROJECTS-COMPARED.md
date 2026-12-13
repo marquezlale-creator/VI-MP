@@ -116,7 +116,7 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    docs/MASTERLIST.md); the masterlist service, which this repository does not hold, has to start checking them
    (`master::check_signed` is the check). Signed updates are ready and off until the owners make a release key
    (`docs/UPDATES.md`).
-5. **Server-made peds and objects**: vehicles are done (`CreateVehicle` on the server, FIVEM-COMPAT.md); peds and
-   objects need client work the game has to test.
+5. **Server-made objects**: vehicles and people are done (`CreateVehicle`, `CreatePed` on the server,
+   FIVEM-COMPAT.md); objects need a copy of objects in the client, which the game has to test.
 6. **Client gameplay** that only the game can test: races and language
    packs for the launcher.

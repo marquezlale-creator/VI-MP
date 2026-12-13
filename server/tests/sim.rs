@@ -2785,3 +2785,29 @@ fn population_hosts_stay_put_and_buckets_are_apart() {
     // Another routing bucket is another world.
     assert_eq!(population_hosts(&[p(1, 0, 0.0), p(2, 7, 10.0)], &none, 150.0), HashSet::from([1, 2]));
 }
+
+#[test]
+fn a_person_made_by_a_server_script_stands_for_everyone_near() {
+    let mut w = World::new(Conditions::bad(0.05), 52);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    w.cl[a].hello_vehicles();
+    w.cl[b].hello_vehicles();
+    let walk = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(20.0));
+    };
+    w.run(1500, walk);
+    let net = vimp_server::SCRIPT_ID_FIRST + 9;
+    let model = vimp_proto::model::model_key("a_m_m_aa_bigshot_beachpop_mixed_high_00");
+    assert!(w.core.create_script_ped(net, model, [5.0, 0.0, 0.0], 90.0, 0));
+    w.run(3000, walk);
+    for i in [a, b] {
+        let r = w.cl[i].remotes.get(&net).expect("seen by both");
+        assert_eq!((r.owner, r.kind), (0, vimp_proto::ENTITY_PED), "no player's game drives it");
+        assert_eq!(read_appearance(&r.nodes[&NODE_APPEARANCE].1).map(|m| m.0), Some(model));
+    }
+    assert_eq!(w.core.vehicle_owner(net), None, "not a vehicle");
+    assert!(w.core.delete_script_entity(net));
+    w.run(2000, walk);
+    assert!(!w.cl[a].remotes.contains_key(&net));
+}

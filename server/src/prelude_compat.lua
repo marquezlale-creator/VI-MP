@@ -314,7 +314,14 @@ if IS_SERVER then
 		return host.create_vehicle(model, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0)
 	end
 	function CreateVehicleServerSetter(model, _, x, y, z, heading) return CreateVehicle(model, x, y, z, heading) end
+	-- A person made by the server (FiveM's CreatePed(pedType, model, x, y, z, heading, isNetwork, scriptHostPed)):
+	-- everyone near sees it standing there; no player's game drives it. The model as for CreateVehicle.
+	function CreatePed(_, model, x, y, z, heading)
+		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading = x.x, x.y, x.z, y end
+		return host.create_vehicle(model, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0, true)
+	end
 	function DeleteEntity(ent) host.delete_made(tonumber(ent) or 0) end
+	DeletePed = DeleteEntity
 	DeleteVehicle = DeleteEntity
 	function GetModelKey(name) return host.model_key(tostring(name)) end
 	-- FiveM: 0 none, 1 ped, 2 vehicle, 3 object. A player's entity and other peds are peds.
@@ -333,6 +340,9 @@ if IS_SERVER then
 	function GetAllPeds()
 		local r = {}
 		for _, id in ipairs(host.players()) do r[#r + 1] = id end
+		for _, net in ipairs(host.entity_nets()) do
+			if host.entity_kind(net) == 3 then r[#r + 1] = net end
+		end
 		return r
 	end
 end

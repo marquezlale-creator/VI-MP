@@ -2371,18 +2371,29 @@ impl Core {
     /// (`rebalance_vehicles`), as a car left behind. The idea comes from gecko-vimp and SixM. False if `net` is not a
     /// script's id or is taken.
     pub fn create_script_vehicle(&mut self, net: u16, model: u64, pos: [f32; 3], heading: f32, bucket: i32) -> bool {
+        self.create_script_entity(net, ENTITY_VEHICLE, model, pos, heading, bucket)
+    }
+
+    /// A person a server script made (CreatePed): it stands where it was made, everyone near sees it (a copy, as of
+    /// a player), and no player's game drives it. Gone with DeleteEntity or its resource.
+    pub fn create_script_ped(&mut self, net: u16, model: u64, pos: [f32; 3], heading: f32, bucket: i32) -> bool {
+        self.create_script_entity(net, ENTITY_PED, model, pos, heading, bucket)
+    }
+
+    fn create_script_entity(&mut self, net: u16, kind: u8, model: u64, pos: [f32; 3], heading: f32, bucket: i32) -> bool {
         if !(SCRIPT_ID_FIRST..deferral::TEMP_IDS).contains(&net) || self.entities.contains_key(&net) || !pos.iter().all(|c| c.is_finite()) {
             return false;
         }
         let mut nodes = BTreeMap::new();
         nodes.insert(vimp_proto::NODE_APPEARANCE, (1, vimp_proto::appearance(model, 0)));
-        let mut e = Entity::new(0, ENTITY_VEHICLE, nodes);
+        let mut e = Entity::new(0, kind, nodes);
         e.pose = Some((self.now as u32, Pose { pos, heading, ..Default::default() }));
         e.kept_since = Some(self.now);
         e.scripted = true;
         e.bucket = bucket;
         self.entities.insert(net, e);
-        self.log.push(format!("vehicle {net}: made by a script (model 0x{model:016X}) at {:.1} {:.1} {:.1}", pos[0], pos[1], pos[2]));
+        let what = if kind == ENTITY_PED { "person" } else { "vehicle" };
+        self.log.push(format!("{what} {net}: made by a script (model 0x{model:016X}) at {:.1} {:.1} {:.1}", pos[0], pos[1], pos[2]));
         true
     }
 

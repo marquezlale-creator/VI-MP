@@ -553,3 +553,8 @@ whose game takes vehicles drives it (as a car left behind). It stays until `Dele
 stops. Ideas from gecko-vimp and SixM. The server side is tested with protocol clients; the copy and the take-over in
 the game use the client's existing car machinery.
 
+`CreatePed(pedType, model, x, y, z, heading)` makes a person the same way (`DeletePed`/`DeleteEntity` removes it,
+`GetAllPeds` lists it): it stands where it was made, everyone near sees a copy (as of a player, `ENTITY_PED`), and no
+player's game drives it (a shopkeeper, a guard). Objects (`CreateObject`) are not done: the client has no copy of
+objects yet.
+
