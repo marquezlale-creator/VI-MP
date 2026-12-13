@@ -3,6 +3,7 @@ name = "vimp"
 version = "0.2.7"
 edition = "2021"
 license = "GPL-3.0-or-later"
+publish = false
 description = "VI:MP: install the client, list servers, host, and start the game connected (std only)."
 
 [[bin]]

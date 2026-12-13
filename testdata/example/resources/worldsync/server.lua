@@ -7,6 +7,8 @@
 -- Commands (ACE command.time, command.weather, command.freezetime):  /time 18 30   /weather RAIN   /freezetime
 -- Exports: setTime(h, m[, s]), getTime() -> h, m, s, freezeTime(on), setWeather(name[, seconds]), getWeather()
 -- Others read GlobalState.worldsync: { h, m, s, minuteMs, frozen, weather, transition, rev }.
+-- set worldsync_cycle true: the weather changes by itself every worldsync_cycle_minutes ("8-20"), to a weather next
+-- to it (no clear sky straight to a storm; sixm's weather graph), over a minute. /weather still sets it.
 
 local DAY = 24 * 60
 
@@ -108,3 +110,26 @@ CreateThread(function()
 		publish()
 	end
 end)
+
+-- Which weathers may follow which: a sky clears or clouds over step by step.
+local NEXT = {
+	EXTRASUNNY = { 'CLEAR', 'CLOUDS' },
+	CLEAR = { 'EXTRASUNNY', 'CLOUDS', 'CLEAR' },
+	CLOUDS = { 'CLEAR', 'OVERCAST', 'EXTRASUNNY' },
+	OVERCAST = { 'CLOUDS', 'RAIN', 'CLEARING' },
+	RAIN = { 'THUNDER', 'CLEARING', 'OVERCAST' },
+	THUNDER = { 'RAIN', 'CLEARING' },
+	CLEARING = { 'CLEAR', 'CLOUDS' },
+}
+function __worldsync_next(w) local n = NEXT[w] or NEXT.CLEAR return n[math.random(#n)] end
+if bool(GetConvar('worldsync_cycle', 'false')) then
+	local a, b = GetConvar('worldsync_cycle_minutes', '8-20'):match('^%s*([%d.]+)%s*%-%s*([%d.]+)%s*$')
+	a, b = tonumber(a) or 8, tonumber(b) or 20
+	if b < a then a, b = b, a end
+	CreateThread(function()
+		while true do
+			Wait(math.floor((a + math.random() * (b - a)) * 60000))
+			setWeather(__worldsync_next(weather), 60)
+		end
+	end)
+end

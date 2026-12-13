@@ -14,5 +14,7 @@ convar_category 'World' {
 		{ 'Time stands still', '$worldsync_frozen', 'CV_BOOL', 'false' },
 		{ 'Weather', '$worldsync_weather', 'CV_STRING', 'CLEAR' },
 		{ 'Seconds a weather change takes', '$worldsync_transition', 'CV_INT', '15' },
+		{ 'The weather changes by itself', '$worldsync_cycle', 'CV_BOOL', 'false' },
+		{ 'Minutes between changes (from-to)', '$worldsync_cycle_minutes', 'CV_STRING', '8-20' },
 	}
 }

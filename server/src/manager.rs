@@ -43,13 +43,34 @@ struct Watch {
 /// The name of the file that says a resource's `ui_page` to the client (client/nui.cpp).
 pub const UI_PAGE_FILE: &str = "__vimp_ui_page";
 
+/// Why a file must not go to the players' games, if it must not: a program or a script Windows runs, or an archive
+/// (nothing a resource page or script needs; a game is no place to drop one), or more than a blob carries. (The idea
+/// of a download policy comes from Sawgrass.)
+pub fn refused_client_file(path: &str, bytes: &[u8]) -> Option<&'static str> {
+    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    const RUNS: &[&str] = &["exe", "dll", "asi", "sys", "scr", "com", "bat", "cmd", "ps1", "vbs", "msi", "jar", "lnk"];
+    const PACKED: &[&str] = &["zip", "rar", "7z", "cab", "rpf"];
+    if RUNS.contains(&ext.as_str()) || (bytes.len() > 64 && bytes.starts_with(b"MZ")) {
+        Some("a program")
+    } else if PACKED.contains(&ext.as_str()) || bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"Rar!") || bytes.starts_with(b"7z\xBC\xAF") {
+        Some("an archive")
+    } else if bytes.len() > vimp_proto::blob::MAX_BLOB - 4096 {
+        Some("too big for the game (4 MB a file)")
+    } else {
+        None
+    }
+}
+
 /// The client side of a resource, read from disk: its files, and which of them are Lua scripts.
-/// Files that cannot be read go to `log` and are left out.
+/// Files that cannot be read, and files `refused_client_file` keeps from the games, go to `log` and are left out.
 pub fn client_resource(r: &Resource, log: &mut Vec<String>) -> ClientResource {
     let mut files = Vec::new();
     for f in r.client_files() {
         match std::fs::read(r.dir.join(&f)) {
-            Ok(b) => files.push((r.name.clone(), f, b)),
+            Ok(b) => match refused_client_file(&f, &b) {
+                Some(why) => log.push(format!("resource {}: {f} is {why}: not sent to players", r.name)),
+                None => files.push((r.name.clone(), f, b)),
+            },
             Err(e) => log.push(format!("resource {}: {f}: {e}", r.name)),
         }
     }
@@ -339,6 +360,27 @@ mod tests {
         let f = root.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(f, s).unwrap();
+    }
+
+    #[test]
+    fn programs_archives_and_huge_files_are_not_sent_to_players() {
+        let d = tmp("policy");
+        write(&d, "pack/fxmanifest.lua", "fx_version 'cerulean'\nclient_script 'c.lua'\nfiles { 'html/*' }\n");
+        write(&d, "pack/c.lua", "print('ok')");
+        write(&d, "pack/html/index.html", "<p>ok</p>");
+        write(&d, "pack/html/tool.exe", "MZ");
+        write(&d, "pack/html/notes.txt", &format!("MZ{}", "x".repeat(200)));
+        write(&d, "pack/html/assets.zip", "PK");
+        let r = crate::resources::Resource::load("pack", &d.join("pack")).unwrap();
+        let mut log = Vec::new();
+        let cr = client_resource(&r, &mut log);
+        let names: Vec<&str> = cr.files.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(names, vec!["c.lua", "html/index.html"], "{log:?}");
+        assert_eq!(log.iter().filter(|l| l.contains("a program")).count(), 2, "by name and by content: {log:?}");
+        assert!(log.iter().any(|l| l.contains("assets.zip is an archive")));
+        assert_eq!(refused_client_file("big.json", &vec![b'{'; vimp_proto::blob::MAX_BLOB]), Some("too big for the game (4 MB a file)"));
+        assert_eq!(refused_client_file("img/logo.png", b"\x89PNG\r\n"), None);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

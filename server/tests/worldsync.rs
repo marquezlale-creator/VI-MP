@@ -168,3 +168,34 @@ fn the_client_sets_the_clock_only_when_it_is_off_and_the_weather_once() {
     let c = calls(&lua);
     assert!(c.is_empty(), "{c:?}");
 }
+
+#[test]
+fn the_weather_can_change_by_itself_to_a_weather_next_to_it() {
+    // A change every ~60 ms, for the test.
+    let mut rt = runtime(&[("worldsync_cycle", "true"), ("worldsync_cycle_minutes", "0.001-0.001"), ("worldsync_weather", "CLEAR")]);
+    let mut seen = vec![state(&rt)["weather"].clone()];
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        rt.tick();
+        let w = state(&rt)["weather"].clone();
+        if seen.last() != Some(&w) {
+            seen.push(w);
+        }
+    }
+    assert!(seen.len() >= 3, "it changed: {seen:?}");
+    let next = |a: &str, b: &str| match a {
+        "EXTRASUNNY" => ["CLEAR", "CLOUDS"].contains(&b),
+        "CLEAR" => ["EXTRASUNNY", "CLOUDS", "CLEAR"].contains(&b),
+        "CLOUDS" => ["CLEAR", "OVERCAST", "EXTRASUNNY"].contains(&b),
+        "OVERCAST" => ["CLOUDS", "RAIN", "CLEARING"].contains(&b),
+        "RAIN" => ["THUNDER", "CLEARING", "OVERCAST"].contains(&b),
+        "THUNDER" => ["RAIN", "CLEARING"].contains(&b),
+        "CLEARING" => ["CLEAR", "CLOUDS"].contains(&b),
+        _ => false,
+    };
+    for w in seen.windows(2) {
+        assert!(next(&w[0], &w[1]), "{} -> {} is not a step: {seen:?}", w[0], w[1]);
+    }
+    assert_eq!(state(&rt)["transition"], "60");
+    prints(&mut rt);
+}
