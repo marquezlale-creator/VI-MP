@@ -41,7 +41,7 @@ const USAGE: &str = "\
 vimp: VI:MP for larp, its forks, VIctory and Darner (GTA VI multiplayer)
 
   vimp                                   the window: servers on this PC, the network and saved ones
-  vimp servers [--json] [--timeout ms]   saved servers, with name, players and ping
+  vimp servers [--json] [--timeout ms]   saved servers, with name, players, ping, tags; --best: the one to join now
   vimp servers add <name> <host[:port]>
   vimp servers remove <name>
   vimp info <host[:port]> [--json]       ask one server
@@ -700,13 +700,19 @@ fn jstr(s: &str) -> String {
 fn info_json(label: &str, addr: &str, r: Option<&(ServerInfo, u64)>) -> String {
     match r {
         Some((i, rtt)) => format!(
-            "{{\"label\":{},\"address\":{},\"online\":true,\"name\":{},\"players\":{},\"max\":{},\"ping_ms\":{rtt},\"compatible\":{}}}",
+            "{{\"label\":{},\"address\":{},\"online\":true,\"name\":{},\"players\":{},\"max\":{},\"ping_ms\":{rtt},\"compatible\":{},\"locked\":{},\"description\":{},\"tags\":[{}],\"gametype\":{},\"uptime_s\":{},\"pvp\":{}}}",
             jstr(label),
             jstr(addr),
             jstr(&i.name),
             i.players,
             i.max,
-            i.version == VERSION
+            i.version == VERSION,
+            i.locked,
+            jstr(&i.description),
+            i.tags.iter().map(|t| jstr(t)).collect::<Vec<_>>().join(","),
+            jstr(&i.gametype),
+            i.uptime_s,
+            match i.pvp { 0 => "\"off\"", 1 => "\"opt-in\"", 2 => "\"on\"", 3 => "\"teams\"", _ => "null" }
         ),
         None => format!("{{\"label\":{},\"address\":{},\"online\":false}}", jstr(label), jstr(addr)),
     }
@@ -715,13 +721,40 @@ fn info_json(label: &str, addr: &str, r: Option<&(ServerInfo, u64)>) -> String {
 fn info_line(label: &str, addr: &str, r: Option<&(ServerInfo, u64)>) -> String {
     match r {
         Some((i, rtt)) => format!(
-            "{label:<16} {addr:<22} {:<20} {:>2}/{:<3} {rtt:>4} ms{}",
+            "{label:<16} {addr:<22} {:<20} {:>2}/{:<3} {rtt:>4} ms{}{}{}",
             i.name,
             i.players,
             i.max,
+            if i.locked { "  [password]" } else { "" },
+            if i.tags.is_empty() { String::new() } else { format!("  [{}]", i.tags.join(", ")) },
             if i.version == VERSION { "" } else { "  (other protocol version)" }
         ),
         None => format!("{label:<16} {addr:<22} (no answer)"),
+    }
+}
+
+/// Quick join (the idea comes from ReVIved-MP's launcher): of the servers that answered, one of this version, with no
+/// password and a free place; the lowest ping, and of those within 30 ms of it, the fullest (people to play with).
+fn quick_join<'a>(answers: &[(&'a str, &ServerInfo, u64)]) -> Option<&'a str> {
+    let open: Vec<&(&str, &ServerInfo, u64)> =
+        answers.iter().filter(|(_, i, _)| i.version == VERSION && !i.locked && i.players < i.max).collect();
+    let lowest = open.iter().map(|a| a.2).min()?;
+    open.iter().filter(|a| a.2 <= lowest + 30).max_by_key(|a| (a.1.players, std::cmp::Reverse(a.2))).map(|a| a.0)
+}
+
+#[cfg(test)]
+mod quick_join_tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_open_server_with_people_wins() {
+        let s = |players: u8, max: u8, locked: bool, version: u16| ServerInfo { version, players, max, locked, ..Default::default() };
+        let (far_full, near_empty, near_busy, locked, full, old) =
+            (s(30, 64, false, VERSION), s(0, 32, false, VERSION), s(12, 32, false, VERSION), s(5, 32, true, VERSION), s(32, 32, false, VERSION), s(9, 32, false, 1));
+        let answers = vec![("far", &far_full, 140), ("empty", &near_empty, 20), ("busy", &near_busy, 35), ("pw", &locked, 5), ("full", &full, 5), ("old", &old, 5)];
+        assert_eq!(quick_join(&answers), Some("busy"), "within 30 ms of the lowest ping, the one with people");
+        assert_eq!(quick_join(&answers[..1]), Some("far"));
+        assert_eq!(quick_join(&answers[3..]), None, "locked, full or another version: none");
     }
 }
 
@@ -763,11 +796,27 @@ fn cmd_servers(ctx: &mut Ctx, a: &mut Args) -> ExitCode {
         _ => {}
     }
     let json = a.flag("--json");
+    let best = a.flag("--best");
     let timeout = Duration::from_millis(a.opt("--timeout").and_then(|t| t.parse().ok()).unwrap_or(1200));
     a.done();
     let list = saved_servers(ctx);
     let addrs: Vec<Option<SocketAddr>> = list.iter().map(|(_, v)| resolve(v)).collect();
     let got = ask(&addrs.iter().flatten().copied().collect::<Vec<_>>(), timeout);
+    // --best: the one to join now (quick join): its saved name, or exit 1 when none fits.
+    if best {
+        let answers: Vec<(&str, &ServerInfo, u64)> = list
+            .iter()
+            .zip(&addrs)
+            .filter_map(|((label, _), sa)| sa.and_then(|s| got.get(&s)).map(|(i, rtt)| (label.as_str(), i, *rtt)))
+            .collect();
+        return match quick_join(&answers) {
+            Some(label) => {
+                println!("{label}");
+                ExitCode::SUCCESS
+            }
+            None => fail("no saved server is up, open, not full and of this version"),
+        };
+    }
     let rows: Vec<String> = list
         .iter()
         .zip(&addrs)

@@ -182,6 +182,10 @@ pub struct Config {
     /// vimp_password_plain (on by default): a password sent in clear in HELLO (an older vimp.asi) is taken. Off: only
     /// the proof of a CHALLENGE is (a newer vimp.asi never sends the password itself to a server that challenges).
     pub password_plain: bool,
+    /// What the server list shows of it besides its name: `sets sv_projectDesc`, `sets tags "a, b"`, `sets gametype`.
+    pub description: String,
+    pub tags: Vec<String>,
+    pub gametype: String,
     /// vimp_require_challenge (off by default): a client that does not answer a CHALLENGE (an older vimp.asi) is
     /// refused, so every player proved its address before it got a place.
     pub require_challenge: bool,
@@ -220,6 +224,9 @@ impl Default for Config {
             crowd_near: 20,
             password_plain: true,
             require_challenge: false,
+            description: String::new(),
+            tags: Vec::new(),
+            gametype: String::new(),
         }
     }
 }
@@ -1000,6 +1007,11 @@ impl Core {
                 max: self.cfg.max.min(255) as u8,
                 spawn: self.cfg.spawn,
                 locked: self.cfg.locked(),
+                description: self.cfg.description.clone(),
+                tags: self.cfg.tags.clone(),
+                gametype: self.cfg.gametype.clone(),
+                uptime_s: (now / 1000).min(u32::MAX as u64) as u32,
+                pvp: self.pvp.rule.byte(),
             };
             self.out.push((from, info.encode()));
             return;

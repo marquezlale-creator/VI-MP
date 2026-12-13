@@ -382,3 +382,12 @@ resource, str path, gets the file itself, and holds that resource's START until 
 second visit to a server with 168 KB of client files cost 1.7 KB in the tests. An older client sends no HELLO_CACHE
 and gets every file as before; an older server ignores it.
 
+## What the server list sees
+
+INFO_REPLY ends, after the locked byte, with what newer servers add (an older client stops before): u8 + description
+(at most 128 bytes, `sets sv_projectDesc`), u8 count + up to 5 tags (`sets tags "roleplay, economy"`), the game type
+(`sets gametype`), u32 seconds the server has run, and u8 its PvP rule (0 off, 1 opt-in, 2 on, 3 teams; 255 an older
+server). `vimp servers` shows the tags and a password mark, `--json` everything, and `vimp servers --best` names the
+saved server to join now: of this version, open, not full, the lowest ping and of those within 30 ms of it the
+fullest (ideas from ReVIved-MP's status query and quick join).
+

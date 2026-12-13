@@ -104,6 +104,10 @@ fn config() -> (String, Config, Opts) {
                 if let Some(n) = cfg.var("sv_hostname").filter(|n| !n.trim().is_empty()) {
                     c.name = n.to_string();
                 }
+                // What the server list shows besides the name (FXServer's `sets sv_projectDesc`, `sets tags`).
+                c.description = cfg.var("sv_projectDesc").map(|d| d.trim().to_string()).unwrap_or_default();
+                c.tags = cfg.var("tags").map(|t| t.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+                c.gametype = cfg.var("gametype").map(|g| g.trim().to_string()).unwrap_or_default();
                 if let Some(m) = cfg.var("sv_maxclients") {
                     match m.trim().parse::<usize>() {
                         Ok(m) if m > 0 => c.max = m,

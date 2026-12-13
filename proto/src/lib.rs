@@ -821,6 +821,7 @@ pub fn proof_field(proof: &[u8; 32]) -> Vec<u8> {
 /// What a server says about itself to anyone who asks with INFO (the `vimp servers` list, and the
 /// game client in freeroam, which asks where to put the player). Not part of a session: no HELLO needed.
 #[derive(Debug, Clone, PartialEq)]
+#[derive(Default)]
 pub struct ServerInfo {
     /// The asker's INFO time, echoed (round trip).
     pub t: u64,
@@ -832,6 +833,31 @@ pub struct ServerInfo {
     pub spawn: Option<[f32; 4]>,
     /// It asks for a password (sv_password). Older servers do not say: false.
     pub locked: bool,
+    /// What the server says of itself (`sets sv_projectDesc`), at most MAX_INFO_TEXT bytes; its tags (`sets tags
+    /// "a, b"`, at most MAX_INFO_TAGS of MAX_NAME bytes) and game type (`sets gametype`); how long it has run; its PvP
+    /// rule (blob::PVP_*; 255 unknown). Older servers say none of these. (The idea of a richer status comes from
+    /// ReVIved-MP.)
+    pub description: String,
+    pub tags: Vec<String>,
+    pub gametype: String,
+    pub uptime_s: u32,
+    pub pvp: u8,
+}
+
+/// The longest description an INFO_REPLY carries (it stays well under the 512 bytes a client reads).
+pub const MAX_INFO_TEXT: usize = 128;
+pub const MAX_INFO_TAGS: usize = 5;
+
+/// `s` cut to at most `max` bytes, on a character boundary.
+pub fn clip_to(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// The longest password a HELLO carries (bytes).
@@ -872,6 +898,18 @@ impl ServerInfo {
             None => w.u8(0),
         }
         w.u8(self.locked as u8);
+        // Then (newer servers) the description, tags, game type, uptime and PvP rule.
+        let d = clip_to(&self.description, MAX_INFO_TEXT).as_bytes();
+        w.u8(d.len() as u8);
+        w.0.extend_from_slice(d);
+        let tags: Vec<&String> = self.tags.iter().filter(|t| !t.trim().is_empty()).take(MAX_INFO_TAGS).collect();
+        w.u8(tags.len() as u8);
+        for t in tags {
+            w.str(t);
+        }
+        w.str(&self.gametype);
+        w.0.extend_from_slice(&self.uptime_s.to_le_bytes());
+        w.u8(self.pvp);
         w.0
     }
 
@@ -883,7 +921,24 @@ impl ServerInfo {
         let (t, version, name, players, max) = (r.u64()?, r.u16()?, r.str()?, r.u8()?, r.u8()?);
         let spawn = if r.u8()? != 0 { Some([r.f32()?, r.f32()?, r.f32()?, r.f32()?]) } else { None };
         let locked = r.u8().unwrap_or(0) != 0;
-        Some(ServerInfo { t, version, name, players, max, spawn, locked })
+        let mut info = ServerInfo { t, version, name, players, max, spawn, locked, pvp: 255, ..Default::default() };
+        // An older server stops here.
+        (|| -> Option<()> {
+            let n = r.u8()? as usize;
+            if n > MAX_INFO_TEXT {
+                return None;
+            }
+            info.description = String::from_utf8_lossy(r.take(n)?).into_owned();
+            let tags = (r.u8()? as usize).min(MAX_INFO_TAGS);
+            for _ in 0..tags {
+                info.tags.push(r.str()?);
+            }
+            info.gametype = r.str()?;
+            info.uptime_s = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
+            info.pvp = r.u8()?;
+            Some(())
+        })();
+        Some(info)
     }
 }
 
@@ -1286,13 +1341,33 @@ mod tests {
         assert_eq!(read_info_request(&info_request(77)), Some(77));
         assert_eq!(read_info_request(&Msg::Ping { t: 77 }.encode()), None);
         for (spawn, locked) in [(None, false), (Some([1.0, -2.5, 30.0, 90.0]), true)] {
-            let i = ServerInfo { t: 5, version: VERSION, name: "Home".into(), players: 3, max: 32, spawn, locked };
+            let i = ServerInfo { t: 5, version: VERSION, name: "Home".into(), players: 3, max: 32, spawn, locked, pvp: 255, ..Default::default() };
             assert_eq!(ServerInfo::decode(&i.encode()), Some(i.clone()));
-            // An older server's reply has no locked byte.
-            let mut old = i.encode();
-            old.pop();
-            assert_eq!(ServerInfo::decode(&old).map(|x| x.locked), Some(false));
+            // An older server's reply ends at the locked byte (the 8 bytes of empty newer fields cut), or before it.
+            let full = i.encode();
+            let old = &full[..full.len() - 8];
+            assert_eq!(ServerInfo::decode(old).map(|x| (x.locked, x.pvp, x.uptime_s)), Some((locked, 255, 0)));
+            assert_eq!(ServerInfo::decode(&old[..old.len() - 1]).map(|x| x.locked), Some(false));
         }
+        // A newer server says more.
+        let rich = ServerInfo {
+            t: 1,
+            version: VERSION,
+            name: "Leonida RP".into(),
+            players: 40,
+            max: 64,
+            description: "Serious roleplay. ".repeat(10),
+            tags: vec!["roleplay".into(), "economy".into(), "".into(), "a".into(), "b".into(), "c".into(), "d".into()],
+            gametype: "Freeroam".into(),
+            uptime_s: 86_400,
+            pvp: 2,
+            ..Default::default()
+        };
+        let got = ServerInfo::decode(&rich.encode()).unwrap();
+        assert_eq!(got.description.len(), MAX_INFO_TEXT, "cut to the limit");
+        assert_eq!(got.tags, vec!["roleplay", "economy", "a", "b", "c"], "empty ones out, five at most");
+        assert_eq!((got.gametype.as_str(), got.uptime_s, got.pvp), ("Freeroam", 86_400, 2));
+        assert!(rich.encode().len() < 512, "within what a client reads");
         assert_eq!(Msg::decode(&info_request(1)), None);
     }
 
