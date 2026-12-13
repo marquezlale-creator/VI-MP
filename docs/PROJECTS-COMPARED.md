@@ -122,4 +122,5 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    (`docs/UPDATES.md`).
 5. **Server-made entities**: done for vehicles, people and objects (`CreateVehicle`, `CreatePed`, `CreateObject`,
    FIVEM-COMPAT.md); the copies in the game are made with ViceHook's spawn functions and need trying in the game.
-6. **Races**: done as the optional resource `races` (docs/RESOURCES.md); its blips need trying in the game.
+6. **Races and language packs**: done. Races are the optional resource `races` (docs/RESOURCES.md; its blips need
+   trying in the game); the launcher speaks English, Romanian and Spanish (`launcher/i18n.js`, Settings > Language).

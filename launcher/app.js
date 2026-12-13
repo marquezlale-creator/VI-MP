@@ -230,6 +230,7 @@
     skip_intro: [['on', 'Skip'], ['off', 'Play them']],
     auto_update: [['auto', 'Install automatically'], ['notify', 'Tell me first'], ['off', 'Never check']],
     update_channel: [['stable', 'Stable'], ['beta', 'Beta (test versions)']],
+    language: [['', 'Automatic (Windows)'], ['en', 'English'], ['ro', 'Română'], ['es', 'Español']],
   };
   // In game (the client's vimp.ini; the game's F2 menu has the same rows and picks a change up while playing).
   const ONOFF = [['1', 'On'], ['0', 'Off']];
@@ -264,6 +265,7 @@
       ${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
     $('#settings').innerHTML = `<h1>Settings</h1>
       <h2>Profile</h2>${text('name', 'Name', 'Shown over your head and in the player list.')}
+      ${pick('language', 'Language', 'The language of this window. Automatic: Windows\' language, else English.')}
       <h2>Game</h2>${text('larp', 'Game folder', 'The folder of larp (or a fork of it, such as VODKA), VIctory or Darner: the one with bin\\larp.exe, vodka.exe, bin\\darner.exe or victory.exe. Browse: pick the program.', true)}
       ${pick('runtime', 'Build', 'Which one that folder is. Found by itself; pick one when a folder has more than one. Custom: runtime_command and runtime_mods in config.ini.')}
       ${text('game', 'Game', 'game_scarlett_master.exe (1.0.2.1). Empty: the one the build knows (game-dir.txt or game-path.txt).', true)}
@@ -313,7 +315,8 @@
 
   const saveSettings = () => {
     const m = { cmd: 'settings' };
-    ['name', 'larp', 'runtime', 'game', 'resolution', 'upscaler', 'quality', 'fg', 'controls', 'skip_intro', 'auto_update', 'update_channel'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    ['name', 'larp', 'runtime', 'game', 'resolution', 'upscaler', 'quality', 'fg', 'controls', 'skip_intro', 'auto_update', 'update_channel', 'language'].forEach((k) => { m[k] = $(`#s-${k}`).value; });
+    if (window.I18N) window.I18N.use(m.language);
     document.querySelectorAll('[data-game]').forEach((el) => { m[el.id.slice(2)] = el.value; });
     send(m);
   };
@@ -674,6 +677,7 @@
   window.vimp = {
     state(e) {
       st.info = e; st.servers = hide(e.servers || []);
+      if (window.I18N) window.I18N.use((e.settings || {}).language);
       if (st.refreshing) doneRefresh();
       pickSource(); st.got = true;
       // A server just added: select it, so its details (and Remove) show.

@@ -46,6 +46,7 @@ static FILES: &[(&str, &[u8])] = files!(
     "launcher/index.html",
     "launcher/launcher.css",
     "launcher/app.js",
+    "launcher/i18n.js",
     "design/vimp.css",
     "assets/fonts/Barlow-Regular.ttf",
     "assets/fonts/Barlow-Medium.ttf",
@@ -557,8 +558,9 @@ fn host_cfg_from(msg: &str, base: HostCfg) -> (HostCfg, Vec<String>) {
 // ---- settings and profiles ------------------------------------------------------------------------
 
 /// The keys of config.ini the Settings screen edits. The graphics ones are passed to `vimp play`.
-const SETTINGS: [&str; 12] =
-    ["name", "larp", "runtime", "game", "resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "auto_update", "update_channel"];
+const SETTINGS: [&str; 13] = [
+    "name", "larp", "runtime", "game", "resolution", "upscaler", "quality", "fg", "controls", "skip_intro", "auto_update", "update_channel", "language",
+];
 const PLAY_OPTIONS: [(&str, &str); 5] =
     [("resolution", "--resolution"), ("upscaler", "--upscaler"), ("quality", "--quality"), ("fg", "--fg"), ("controls", "--controls")];
 
@@ -667,6 +669,8 @@ fn check_setting(key: &str, value: &str) -> Result<Option<String>, String> {
         // stable is the default: no key.
         "update_channel" if v == "stable" => Ok(None),
         "update_channel" => one_of(&["beta"]),
+        // The launcher's language (launcher/i18n.js); automatic (Windows' language) is the default: no key.
+        "language" => one_of(&["en", "ro", "es"]),
         _ => Err(format!("unknown setting {key}")),
     }
 }
@@ -1710,6 +1714,9 @@ mod tests {
         assert!(check_setting("fg", "5x").is_err());
         assert_eq!(check_setting("resolution", " 2560x1440 "), Ok(Some("2560x1440".into())));
         assert!(check_setting("resolution", "big").is_err());
+        assert_eq!(check_setting("language", "ro"), Ok(Some("ro".into())));
+        assert_eq!(check_setting("language", ""), Ok(None), "automatic");
+        assert!(check_setting("language", "xx").is_err());
         assert_eq!(check_setting("upscaler", ""), Ok(None));
         assert_eq!(check_setting("name", "  Lu[c]ia=  "), Ok(Some("Lucia".into())));
         assert!(check_setting("larp", "C:\\nowhere").is_err());
