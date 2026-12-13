@@ -91,6 +91,9 @@ pub const OWNER_NEAREST: u8 = 2;
 pub const OWNER_LEFT: u8 = 3;
 /// The player it was handed to sent no pose of it within `vimp_server::HANDOVER_MS`.
 pub const OWNER_SILENT: u8 = 4;
+/// Its owner went far from it and another player is near (or no one is: the server keeps it); or the server kept it
+/// and a player came near.
+pub const OWNER_DISTANCE: u8 = 5;
 
 /// KIND_SEAT results: the seat's state (to everyone who sees the vehicle), or a refusal (to the asker).
 pub const SEAT_OK: u8 = 0;

@@ -1201,6 +1201,7 @@ const char* ownerReason(uint8_t r) {
     case 2: return "its driver got out: the nearest";
     case 3: return "its owner left";
     case 4: return "the last one sent no pose of it";
+    case 5: return "its owner went far: the nearest";
     default: return "as it is";
     }
 }

@@ -130,9 +130,14 @@ blob, takes part; an older client or server ignores the blob and everything stay
   when the driver gets out, the nearest player within 150 m; when the owner leaves, the nearest, else the
   server keeps it still (owner 0) for up to 5 minutes. An older client keeps its own vehicles and is
   handed none.
+- Once a second, a vehicle with no driver goes to who is near it (ideas from GotTwoApples, sixm, SixM and
+  gecko-vimp): its owner keeps it within 150 m; between 150 and 250 m, only a player at least 50 m nearer
+  takes it; beyond 250 m the nearest within 150 m does, else the server keeps it. A vehicle the server keeps
+  goes to the first player who comes within 150 m (before, it stayed still until it was removed). Players of
+  another routing bucket, and one passed over for sending no pose of it, are not picked.
 - Each hand-over raises the vehicle's epoch and is told with blob OWNER (11): u16 vehicle, u16 owner (0:
   the server), u16 epoch, u8 reason (1 new driver, 2 nearest after the driver got out, 3 owner left,
-  4 the last owner sent no pose; 0 the state as it is, when the vehicle comes into range). A client that
+  4 the last owner sent no pose, 5 its owner went far (above); 0 the state as it is, when the vehicle comes into range). A client that
   takes part puts the epoch after the pose of its vehicle MOVEs (u16; an older server does not read it),
   and the server drops a MOVE with another epoch. A new owner that sends no pose of it within 2 s loses
   it to the next nearest, or to the server.

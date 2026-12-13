@@ -933,6 +933,50 @@ mod handover {
     use super::*;
     use vimp_proto::{blob, vehicle, NODE_VEHICLE};
 
+    #[test]
+    fn the_owner_choice_keeps_near_owners_and_needs_a_clear_margin() {
+        use vimp_server::{vehicle_owner_choice as pick, VEHICLE_KEEP_M, VEHICLE_MARGIN_M, VEHICLE_RELEASE_M};
+        assert_eq!(pick(Some(10.0), Some((7, 1.0))), None, "an owner near it keeps it, even if someone is nearer");
+        assert_eq!(pick(Some(VEHICLE_KEEP_M), Some((7, 1.0))), None);
+        let d = VEHICLE_KEEP_M + 20.0;
+        assert_eq!(pick(Some(d), Some((7, d - VEHICLE_MARGIN_M + 1.0))), None, "not nearer by the margin");
+        assert_eq!(pick(Some(d), Some((7, d - VEHICLE_MARGIN_M))), Some(7));
+        assert_eq!(pick(Some(d), None), None, "no one else near: the owner keeps it");
+        assert_eq!(pick(Some(VEHICLE_RELEASE_M + 1.0), Some((7, 140.0))), Some(7));
+        assert_eq!(pick(Some(VEHICLE_RELEASE_M + 1.0), None), Some(0), "far, no one near: the server keeps it");
+        assert_eq!(pick(None, Some((7, 100.0))), Some(7), "the server kept it: whoever comes near");
+        assert_eq!(pick(None, None), None);
+    }
+
+    /// A gets out of its car and walks away; B stands by the car. Near, A keeps it; far, B gets it; A coming back
+    /// does not take it from B; with both far the server keeps it; whoever comes near again gets it.
+    #[test]
+    fn a_car_left_behind_goes_to_who_is_near_and_does_not_flip_back_and_forth() {
+        for (seed, loss) in [(21, 0.0), (22, 0.10)] {
+            let (mut w, ids, car) = setup(Conditions::bad(loss), seed, &[0.0, 10.0]);
+            let (ida, idb) = (w.id(ids[0]), w.id(ids[1]));
+            let mut stay = |w: &mut World, ms: u64, a: f32, b: f32| w.run(ms, |w| tick(w, &ids, &[a, b], car, 1.0, &[]));
+            stay(&mut w, 1500, 0.0, 10.0);
+            assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)), "seed {seed}");
+            w.cl[ids[0]].set_node(ida, NODE_VEHICLE, vehicle(0, 0));
+            stay(&mut w, 2000, 0.0, 10.0);
+            stay(&mut w, 3000, 120.0, 10.0);
+            assert_eq!(w.core.vehicle_owner(car), Some((ida, 0)), "seed {seed}: within {} m A keeps it", vimp_server::VEHICLE_KEEP_M);
+            stay(&mut w, 3000, 200.0, 10.0);
+            assert_eq!(w.core.vehicle_owner(car), Some((idb, 1)), "seed {seed}: {:?}", w.core.log);
+            assert!(w.core.log.iter().any(|l| l.contains("went far")), "seed {seed}");
+            stay(&mut w, 5000, 5.0, 10.0);
+            assert_eq!(w.core.vehicle_owner(car), Some((idb, 1)), "seed {seed}: A back near does not take it from B");
+            // Both teleport far (with loss, one of them may be heard of first: the car may go once to the other).
+            stay(&mut w, 3000, -400.0, 400.0);
+            let (keeper, epoch) = w.core.vehicle_owner(car).unwrap();
+            assert_eq!(keeper, 0, "seed {seed}: no one near: the server keeps it: {:?}", w.core.log);
+            stay(&mut w, 3000, 3.0, 400.0);
+            assert_eq!(w.core.vehicle_owner(car), Some((ida, epoch + 1)), "seed {seed}: {:?}", w.core.log);
+            assert_eq!(w.cl[ids[0]].driving.get(&car), Some(&(epoch + 1)), "seed {seed}: A's client knows it drives it again");
+        }
+    }
+
     /// Players (that take vehicles) at the given x, and A's car (claimed, at x 1) driven by A.
     fn setup(cond: Conditions, seed: u64, xs: &[f32]) -> (World, Vec<usize>, u16) {
         let mut w = World::new(cond, seed);
@@ -1130,8 +1174,14 @@ mod handover {
             };
             w.run(1500, |w| drive(w, 1.0));
             assert!(w.cl[a2].vehicles, "seed {seed}");
-            assert!(w.cl[a2].remotes.contains_key(&car), "seed {seed}: the new session sees its old car");
-            assert_eq!(w.cl[a2].owners.get(&car), Some(&(keeper, 1)), "seed {seed}");
+            if keeper == 0 {
+                // The server kept it, no one near; the new session is near it: it is handed the car.
+                assert_eq!(w.core.vehicle_owner(car), Some((ida2, 2)), "seed {seed}: {:?}", w.core.log);
+                assert_eq!(w.cl[a2].driving.get(&car), Some(&2), "seed {seed}");
+            } else {
+                assert!(w.cl[a2].remotes.contains_key(&car), "seed {seed}: the new session sees its old car");
+                assert_eq!(w.cl[a2].owners.get(&car), Some(&(keeper, 1)), "seed {seed}");
+            }
             assert!(w.cl[a2].mine.is_empty(), "the new session claims nothing by itself");
             w.cl[a2].request_seat(car, -1, true);
             w.run(2000, |w| drive(w, 7.0));

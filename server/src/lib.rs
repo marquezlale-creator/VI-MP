@@ -90,6 +90,29 @@ pub const MAX_COORD: f32 = 100_000.0;
 pub const MAX_UNACKED: usize = 65_536;
 /// The farthest (metres) a vehicle is handed to a player when its driver gets out or its owner leaves.
 pub const OWNER_REACH: f32 = 150.0;
+/// A vehicle with no driver stays with its owner while the owner is within this many metres of it...
+pub const VEHICLE_KEEP_M: f32 = OWNER_REACH;
+/// ...and, up to this far, unless another player who can take it is at least VEHICLE_MARGIN_M nearer. Beyond it, it
+/// goes to the nearest player within OWNER_REACH, or the server keeps it. A vehicle the server keeps goes to the first
+/// player who comes within OWNER_REACH. The gap between the distances keeps it from changing hands back and forth.
+pub const VEHICLE_RELEASE_M: f32 = 250.0;
+pub const VEHICLE_MARGIN_M: f32 = 50.0;
+/// How often vehicles with no driver are looked at.
+pub const VEHICLE_REBALANCE_MS: u64 = 1000;
+
+/// Who should own a vehicle with no driver: its owner's distance (None: the server keeps it, or the owner has no
+/// position), and the nearest player within OWNER_REACH who can take it, with their distance. None: as it is;
+/// Some(0): the server keeps it. Ideas from GotTwoApples, traidy2222/sixm, SixM and gecko-vimp, which all move a
+/// vehicle away from an owner who left it behind.
+pub fn vehicle_owner_choice(owner_dist: Option<f32>, nearest: Option<(u16, f32)>) -> Option<u16> {
+    match owner_dist {
+        Some(d) if d <= VEHICLE_KEEP_M => None,
+        Some(d) if d <= VEHICLE_RELEASE_M => nearest.filter(|&(_, n)| n + VEHICLE_MARGIN_M <= d).map(|(id, _)| id),
+        Some(_) => Some(nearest.map_or(0, |(id, _)| id)),
+        None => nearest.map(|(id, _)| id),
+    }
+}
+
 /// The farthest (metres) a player may be from a vehicle to be given one of its seats.
 pub const SEAT_REACH: f32 = 12.0;
 /// A seat given on request is held this long for the player's VEHICLE node to say they sit there.
@@ -369,6 +392,7 @@ fn owner_reason(r: u8) -> &'static str {
         blob::OWNER_NEAREST => "its driver got out: the nearest",
         blob::OWNER_LEFT => "its owner left",
         blob::OWNER_SILENT => "the last one sent no pose of it",
+        blob::OWNER_DISTANCE => "its owner went far: the nearest",
         _ => "as it is",
     }
 }
@@ -429,6 +453,8 @@ pub struct Core {
     pub guard: guard::Guard,
     /// MOVEs dropped: past MOVE_RATE, or at no real place.
     pub moves_dropped: u64,
+    /// When vehicles with no driver were last looked at (VEHICLE_REBALANCE_MS).
+    rebalanced_at: u64,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -496,6 +522,7 @@ impl Core {
             client_log_out: Vec::new(),
             guard: guard::Guard::default(),
             moves_dropped: 0,
+            rebalanced_at: 0,
         }
     }
 
@@ -2066,7 +2093,53 @@ impl Core {
     }
 
     /// Each tick: hand-overs no one answered, seats asked for and never sat in, vehicles kept too long.
+    /// Vehicles with no driver go to who is near them (`vehicle_owner_choice`): an owner who walked or drove away
+    /// from one left it in a game that may no longer draw it, and a vehicle the server kept was never taken again.
+    fn rebalance_vehicles(&mut self, now: u64) {
+        if now.saturating_sub(self.rebalanced_at) < VEHICLE_REBALANCE_MS {
+            return;
+        }
+        self.rebalanced_at = now;
+        let mut moves = Vec::new();
+        for (&net, e) in &self.entities {
+            if e.kind != ENTITY_VEHICLE || e.seats.contains_key(&-1) || e.handed_at.is_some() {
+                continue;
+            }
+            // An older client keeps its own vehicles.
+            if e.owner != 0 && !self.capable(e.owner) {
+                continue;
+            }
+            if e.jacked.values().any(|j| now < j.1) {
+                continue;
+            }
+            let Some((_, pose)) = e.pose else { continue };
+            let dist = |at: [f32; 3]| ((at[0] - pose.pos[0]).powi(2) + (at[1] - pose.pos[1]).powi(2) + (at[2] - pose.pos[2]).powi(2)).sqrt();
+            let owner_dist = (e.owner != 0).then(|| self.player_pos(e.owner)).flatten().map(dist);
+            let mut nearest: Option<(u16, f32)> = None;
+            for (&id, p) in &self.players {
+                // Passed over: it sent no pose of this vehicle when it was handed it.
+                if !p.vehicles || p.bucket != e.bucket || e.skipped.contains(&id) {
+                    continue;
+                }
+                let Some(d) = self.player_pos(id).map(dist) else { continue };
+                if d <= OWNER_REACH && nearest.is_none_or(|n| d < n.1) {
+                    nearest = Some((id, d));
+                }
+            }
+            if let Some(to) = vehicle_owner_choice(owner_dist, nearest).filter(|&to| to != e.owner) {
+                // The server keeping it again when no one is near anyway changes nothing anyone sees.
+                if !(to == 0 && e.owner == 0) {
+                    moves.push((net, to));
+                }
+            }
+        }
+        for (net, to) in moves {
+            self.hand_over(net, to, blob::OWNER_DISTANCE);
+        }
+    }
+
     fn vehicles_step(&mut self, now: u64) {
+        self.rebalance_vehicles(now);
         let late: Vec<u16> = self
             .entities
             .iter()
