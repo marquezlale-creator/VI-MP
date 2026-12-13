@@ -464,6 +464,21 @@ pub struct Core {
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
 pub const CLIENT_LOG_RATE: usize = 32 * 1024;
 
+/// A player's name as others see it: no control characters (they broke the chat, the player list and the logs),
+/// runs of spaces made one, at most 32 characters; "player" when nothing is left. (Idea from sixm's name rules.)
+pub fn clean_name(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()) {
+        if c == ' ' && (out.is_empty() || out.ends_with(' ')) {
+            continue;
+        }
+        out.push(c);
+    }
+    let out: String = out.trim_end().chars().take(32).collect();
+    let out = out.trim_end().to_string();
+    if out.is_empty() { "player".into() } else { out }
+}
+
 /// A unix time as (year, month, day, hour, minute, second), UTC.
 pub fn utc(t: u64) -> (u64, u64, u64, u64, u64, u64) {
     let (days, s) = (t / 86_400, t % 86_400);
@@ -1190,7 +1205,7 @@ impl Core {
     /// A new client's HELLO, past the password: refused, kept connecting, or in.
     fn join(&mut self, from: SocketAddr, name: String, key: Option<String>, session: Option<u64>, replaced: Vec<u64>, now: u64) {
         let license = key.map(|k| ident::license(&k));
-        let name = if name.trim().is_empty() { "player".to_string() } else { name.trim().to_string() };
+        let name = clean_name(&name);
         if self.refuse_banned(from, &name, license.as_deref()) {
             return;
         }
@@ -1223,6 +1238,9 @@ impl Core {
             self.send(from, &Msg::Refuse { reason: "server full".into() });
             return;
         }
+        // Two players never share a name (their `vimp:<name>` identifier, the chat, the player list): the second
+        // "Ana" is "Ana (2)".
+        let name = self.unique_name(name);
         let id = self.free_id();
         self.log.push(format!("join: {name} (id {id}) from {from}"));
         let mut nodes = BTreeMap::new();
@@ -1272,6 +1290,15 @@ impl Core {
         self.script_in.push(ScriptIn::Joined { id, name, old });
         self.by_addr.insert(from, id);
         self.welcome(from, id, now);
+    }
+
+    fn unique_name(&self, name: String) -> String {
+        let taken = |n: &str| self.players.values().any(|p| p.name.eq_ignore_ascii_case(n));
+        if !taken(&name) {
+            return name;
+        }
+        let base: String = name.chars().take(26).collect();
+        (2..).map(|n| format!("{} ({n})", base.trim_end())).find(|n| !taken(n)).unwrap()
     }
 
     /// Something to every player who sees entity `net`, but its owner.

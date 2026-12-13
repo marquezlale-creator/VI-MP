@@ -130,3 +130,19 @@ fn a_game_that_pings_but_never_acks_is_put_out() {
     assert!(core.player_names().is_empty(), "put out once more than {MAX_UNACKED} items wait");
     assert!(core.log.iter().any(|l| l.contains("network overflow")), "{:?}", core.log.iter().rev().take(5).collect::<Vec<_>>());
 }
+
+#[test]
+fn names_are_cleaned_and_never_shared() {
+    use vimp_server::clean_name;
+    assert_eq!(clean_name("  Ana\u{7}\n  Maria\t "), "Ana Maria");
+    assert_eq!(clean_name("\u{1b}[31m"), "[31m");
+    assert_eq!(clean_name(" \u{0} "), "player");
+    assert_eq!(clean_name(&"é".repeat(40)).chars().count(), 32);
+    let mut core = Core::new(Config::default());
+    welcomed(&mut core, from(1, 1), "Ana");
+    welcomed(&mut core, from(2, 1), "ana");
+    welcomed(&mut core, from(3, 1), "Ana\r\n");
+    let mut names = core.player_names();
+    names.sort();
+    assert_eq!(names, vec!["Ana (3)#3", "Ana#1", "ana (2)#2"]);
+}
