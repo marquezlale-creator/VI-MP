@@ -1,6 +1,6 @@
 # Builds the release folder and zip from built binaries:
 #   tools\package-release.ps1 -Version 0.2.5 -ViceHook C:\vicehook [-Out dist]
-# Expects target\release\{vimp,vimp-server,vimp-bot,vimp-introducer}.exe, build\client\Release\vimp.asi, a ViceHook build
+# Expects target\release\{vimp,vimp-server,vimp-bot,vimp-introducer,vimp-masterlist}.exe, build\client\Release\vimp.asi, a ViceHook build
 # with the overlay patch (third_party\vicehook-patches) in <ViceHook>\build\Release\ViceHook.dll, its loader
 # (target ViceHookLoader) in <ViceHook>\build\Release\xinput1_4.dll, and libopus in third_party\opus.
 # Writes <Out>\VI-MP-v<Version>-windows-x64\ and its .zip, and prints the
@@ -32,6 +32,7 @@ Copy-Need "$root\target\release\vimp-server.exe" $dir
 Copy-Need "$root\packaging\server.cfg.example" $dir
 Copy-Need "$root\target\release\vimp-bot.exe" $dir
 Copy-Need "$root\target\release\vimp-introducer.exe" $dir
+Copy-Need "$root\target\release\vimp-masterlist.exe" $dir
 Copy-Need "$root\build\client\Release\vimp.asi" $dir
 Copy-Need "$ViceHook\build\Release\ViceHook.dll" $dir
 # ViceHook's loader, in its own folder: an xinput1_4.dll beside vimp.exe would be loaded by anything started from

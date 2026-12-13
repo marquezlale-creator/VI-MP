@@ -117,9 +117,9 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    owner bandwidth for every player, so it is left to whoever runs one. NAT punching is done: `vimp-introducer`,
    `sv_introducer` and `room:<code>@<introducer>` (docs/INTRODUCER.md), with join codes and UPnP; only two
    "symmetric" NATs still need a relay.
-4. **Signed masterlist heartbeats** (sixm, gecko-vimp): done on the server side (`server.key`, `t`/`key`/`sig`,
-   docs/MASTERLIST.md); the masterlist service, which this repository does not hold, has to start checking them
-   (`master::check_signed` is the check). Signed updates are ready and off until the owners make a release key
+4. **Signed masterlist heartbeats** (sixm, gecko-vimp): done end to end: servers sign (`server.key`) and
+   `vimp-masterlist`, the list service now in this repository, checks them (`--require-signed` takes no other);
+   the masterlist at masterlist.vimp.app has to run it. Signed updates are ready and off until the owners make a release key
    (`docs/UPDATES.md`).
 5. **Server-made objects**: vehicles and people are done (`CreateVehicle`, `CreatePed` on the server,
    FIVEM-COMPAT.md); objects need a copy of objects in the client, which the game has to test.

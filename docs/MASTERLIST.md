@@ -82,3 +82,24 @@ masterlist: listed (verified)
 
 The heartbeat runs Windows' own `curl.exe` on a thread of its own, so a slow or unreachable masterlist never
 delays the game's tick.
+
+## Running a masterlist
+
+`vimp-masterlist` (in the release, and `cargo build --release -p vimp-server`) is the list's service:
+
+```
+vimp-masterlist --bind 0.0.0.0:8080 [--require-signed]
+```
+
+- `POST /heartbeat`: what servers send (above). It checks every field, the signature of a signed heartbeat and its
+  time (within 5 minutes of its own clock), and keeps each address for the key that signed it: another key, or an
+  unsigned heartbeat, cannot take it while the listing lives (120 s without a heartbeat); a key that moves takes its
+  listing along. `--require-signed` refuses unsigned heartbeats. One heartbeat per address every 10 s.
+- It asks each new server over UDP (an INFO request to the address the heartbeat came from) whether it answers;
+  `verified` in the answer says so.
+- `GET /servers`: the verified servers, as the launcher reads them (`cli/src/masterlist.rs`), most players first;
+  `GET /servers?all=1` all of them. Each entry also says `"signed"`.
+- It keeps everything in memory, at most 5,000 listings and 256 connections at once. It speaks plain HTTP: put it
+  behind a TLS proxy (Caddy, nginx) for the `https://` address servers and launchers use.
+
+Code: `server/src/masterlist.rs` (tested) and `server/src/bin/vimp-masterlist.rs`.

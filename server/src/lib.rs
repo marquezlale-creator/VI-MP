@@ -22,6 +22,7 @@ pub mod kvp;
 pub mod luaval;
 pub mod manager;
 pub mod master;
+pub mod masterlist;
 pub mod pvp;
 pub mod ratelimit;
 pub mod resources;
