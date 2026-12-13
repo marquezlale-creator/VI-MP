@@ -375,6 +375,17 @@ impl Runtime {
         let r = res.clone();
         t.set("resource_name", lua.create_function(move |_, ()| Ok(r.clone()))?)?;
         t.set("is_server", lua.create_function(|_, ()| Ok(true))?)?;
+        let h = host.clone();
+        t.set(
+            "resource_op",
+            lua.create_function(move |_, (verb, name): (String, String)| {
+                if !matches!(verb.as_str(), "start" | "stop") || name.trim().is_empty() {
+                    return Ok(false);
+                }
+                h.lock().unwrap().out.push(Out::Resource { verb, name: Some(name.trim().to_string()) });
+                Ok(true)
+            })?,
+        )?;
         let (h, r) = (host.clone(), res.clone());
         t.set(
             "kvp_get",
@@ -738,6 +749,11 @@ impl Runtime {
     /// Starts a resource: a new Lua state, the prelude, then its server scripts in order.
     /// JS scripts are skipped (no JS runtime), with a line in the console.
     pub fn start(&mut self, r: &Resource) -> Result<(), String> {
+        // FiveM: onResourceStarting in every running resource first; one that cancels it keeps it from starting.
+        Self::dispatch(&self.host, &self.vms, "onResourceStarting", &luaval_args(&r.name), None, false, Some(&r.name));
+        if self.host.lock().unwrap().was_canceled {
+            return Err(format!("{}: a script cancelled its start (onResourceStarting)", r.name));
+        }
         // FiveM gives scripts `debug` (tracebacks); mlua leaves it out of the safe set.
         let lua = unsafe { Lua::unsafe_new_with(mlua::StdLib::ALL_SAFE | mlua::StdLib::DEBUG, mlua::LuaOptions::default()) };
         // Known before its prelude runs: the second layer reads the manifest.
@@ -1082,6 +1098,11 @@ impl Runtime {
     /// Keeps server KVP in `dir` (`kvp` beside server.cfg). Without it, server KVP lasts until the server stops.
     pub fn set_kvp_dir(&mut self, dir: PathBuf) {
         self.host.lock().unwrap().kvp = Kvp::new(Some(dir));
+    }
+
+    /// FiveM: onResourceListRefresh, after `refresh` looked at the resources folder again.
+    pub fn resource_list_refreshed(&mut self) {
+        Self::dispatch(&self.host, &self.vms, "onResourceListRefresh", &[0x90], None, false, None);
     }
 
     /// Writes every changed KVP and waits for it, at most `limit` (the server quitting). False if it took longer.

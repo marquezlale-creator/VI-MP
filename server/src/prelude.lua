@@ -280,6 +280,10 @@ function GetInvokingResource()
 end
 
 if IS_SERVER then
+	-- Like `start x` / `stop x` on the console, but needing no command right (FiveM's natives): it happens once
+	-- the script that asked has returned. True if it was asked for.
+	function StartResource(name) return host.resource_op('start', tostring(name)) end
+	function StopResource(name) return host.resource_op('stop', tostring(name)) end
 	function TriggerClientEvent(name, target, ...)
 		host.trigger_client(name, tostring(target), msgpack.pack_args(...))
 	end

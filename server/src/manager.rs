@@ -143,7 +143,10 @@ impl Manager {
     pub fn run(&mut self, rt: &mut Runtime, core: &mut Core, verb: &str, name: Option<&str>) -> Vec<String> {
         let mut log = Vec::new();
         match (verb, name) {
-            ("refresh", _) => self.refresh(&mut log),
+            ("refresh", _) => {
+                self.refresh(&mut log);
+                rt.resource_list_refreshed();
+            }
             ("start", Some(n)) if self.is_started(n) => log.push(format!("{n} is already started")),
             ("start", Some(n)) => {
                 self.start(rt, core, n, &mut Vec::new(), &mut log);
@@ -467,6 +470,54 @@ mod tests {
         assert!(rt.command("restart me", 0));
         let (_, log) = pump(&mut m, &mut rt, &mut core);
         assert!(log.iter().any(|l| l.starts_with("started me")), "{log:#?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scripts_start_and_stop_resources_and_may_veto_a_start() {
+        let root = tmp("startres");
+        write(&root, "boss/fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n");
+        write(
+            &root,
+            "boss/s.lua",
+            r#"
+            AddEventHandler('onResourceStarting', function(r)
+                print('starting ' .. r)
+                if r == 'banned' then CancelEvent() end
+            end)
+            AddEventHandler('onResourceListRefresh', function() print('list refreshed') end)
+            RegisterCommand('up', function(_, args) print('asked ' .. tostring(StartResource(args[1]))) end, false)
+            RegisterCommand('down', function(_, args) StopResource(args[1]) end, false)
+            "#,
+        );
+        write(&root, "worker/fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n");
+        write(&root, "worker/s.lua", "print('worker up')\n");
+        write(&root, "banned/fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n");
+        write(&root, "banned/s.lua", "print('banned up')\n");
+        let mut rt = Runtime::new(HashMap::new());
+        let mut core = Core::new(Config::default());
+        let mut m = Manager::new(root.clone(), Vec::new());
+        m.run(&mut rt, &mut core, "start", Some("boss"));
+        prints(&mut rt);
+
+        // No command right needed (FiveM's natives); it happens once the script returned.
+        assert!(rt.command("up worker", 0));
+        let (p, log) = pump(&mut m, &mut rt, &mut core);
+        assert!(p.iter().any(|s| s == "[boss] asked true") && p.iter().any(|s| s == "[boss] starting worker"), "{p:#?}");
+        assert!(p.iter().any(|s| s == "[worker] worker up") && log.iter().any(|l| l.starts_with("started worker")), "{p:#?} {log:#?}");
+        assert!(rt.command("down worker", 0));
+        let (_, log) = pump(&mut m, &mut rt, &mut core);
+        assert!(log.iter().any(|l| l == "stopped worker"), "{log:#?}");
+
+        // A start a script cancels does not happen.
+        assert!(rt.command("up banned", 0));
+        let (p, log) = pump(&mut m, &mut rt, &mut core);
+        assert!(!p.iter().any(|s| s.contains("banned up")), "{p:#?}");
+        assert!(log.iter().any(|l| l.contains("cancelled its start")), "{log:#?}");
+        assert!(!m.is_started("banned"));
+
+        m.run(&mut rt, &mut core, "refresh", None);
+        assert!(prints(&mut rt).iter().any(|s| s == "[boss] list refreshed"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
