@@ -371,3 +371,14 @@ moves the session to the REBIND's address, keeping everything (id, lanes, entiti
 the old address has been silent for 3 s, so a duplicated or replayed REBIND cannot take a live session; a ban on the
 new address still applies.
 
+## Resource files kept between visits
+
+(The idea comes from gecko-vimp; written for VI:MP.) Every join sent every resource file again. Now a game keeps
+each file it gets under the hex of its SHA-256 (`vimp-cache` beside vimp.ini, 512 MB at most, the oldest go first),
+and before HELLO_SCRIPTS sends blob HELLO_CACHE (27): u16 count and the first 8 bytes of each kept file's hash. For a
+file whose hash is on that list the server sends FILE_CACHED (28): str resource, str path and the whole SHA-256,
+instead of the file. The game takes its kept file only if its bytes hash to that; else it sends FILE_WANT (29): str
+resource, str path, gets the file itself, and holds that resource's START until every file it asked for came. A
+second visit to a server with 168 KB of client files cost 1.7 KB in the tests. An older client sends no HELLO_CACHE
+and gets every file as before; an older server ignores it.
+

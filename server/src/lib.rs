@@ -312,6 +312,8 @@ struct Player {
     proven: bool,
     /// Secret, given in WELCOME: a REBIND with it moves this session to a new address (its router changed port).
     token: u64,
+    /// The files it keeps from earlier visits (KIND_HELLO_CACHE): first 8 bytes of each SHA-256.
+    cache: HashSet<u64>,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -354,12 +356,29 @@ pub struct ClientResource {
     pub name: String,
     pub files: Vec<ClientFile>,
     pub scripts: Vec<String>,
+    /// Each file's SHA-256, in the order of `files` (made by `Core` when it takes the resource).
+    pub hashes: Vec<[u8; 32]>,
 }
 
-/// A resource's client files, then its START, onto a player's reliable lane.
+impl ClientResource {
+    fn hashed(mut self) -> ClientResource {
+        if self.hashes.len() != self.files.len() {
+            self.hashes = self.files.iter().map(|f| vimp_proto::sha256::sha256(&f.2)).collect();
+        }
+        self
+    }
+}
+
+/// A resource's client files, then its START, onto a player's reliable lane. A file the player said it keeps
+/// (KIND_HELLO_CACHE) goes as its hash only (KIND_FILE_CACHED).
 fn push_resource(p: &mut Player, cr: &ClientResource) {
-    for (r, path, bytes) in &cr.files {
-        for it in blob::split(blob::KIND_FILE, &blob::file(r, path, bytes)) {
+    for (i, (r, path, bytes)) in cr.files.iter().enumerate() {
+        let hash = cr.hashes.get(i);
+        let body = match hash {
+            Some(h) if p.cache.contains(&blob::hash_prefix(h)) => (blob::KIND_FILE_CACHED, blob::file_cached(r, path, h)),
+            _ => (blob::KIND_FILE, blob::file(r, path, bytes)),
+        };
+        for it in blob::split(body.0, &body.1) {
             p.tx.push(it);
         }
     }
@@ -771,7 +790,7 @@ impl Core {
     /// The client side of every started resource: (resource, its files). Players that run scripts
     /// get them when they say so, and those already in get them now.
     pub fn set_client_resources(&mut self, res: Vec<ClientResource>) {
-        self.client_resources = res;
+        self.client_resources = res.into_iter().map(ClientResource::hashed).collect();
         let ids: Vec<u16> = self.players.iter().filter(|(_, p)| p.scripts).map(|(&id, _)| id).collect();
         for id in ids {
             self.send_resources(id);
@@ -790,6 +809,7 @@ impl Core {
     /// one of the same name, or goes last, and every player that runs scripts gets its files and
     /// START now. Players who join later get this version.
     pub fn start_client_resource(&mut self, cr: ClientResource) {
+        let cr = cr.hashed();
         for p in self.players.values_mut().filter(|p| p.scripts) {
             push_resource(p, &cr);
         }
@@ -1434,6 +1454,7 @@ impl Core {
                 crowd: HashSet::new(),
                 crowd_sent: HashMap::new(),
                 proven: self.proven.remove(&from),
+                cache: HashSet::new(),
                 token: {
                     let mut m = self.cookie_secret.to_vec();
                     m.extend_from_slice(b"token");
@@ -1635,6 +1656,26 @@ impl Core {
                         self.chat_to(id, 0, "", &hi);
                     }
                     blob::KIND_CHAT => self.on_chat(id, &body),
+                    blob::KIND_HELLO_CACHE => {
+                        if let Some(list) = blob::read_hello_cache(&body) {
+                            p.cache = list.into_iter().collect();
+                        }
+                    }
+                    // It did not have a file it said it keeps: the file itself, from the resource as it is now.
+                    blob::KIND_FILE_WANT => {
+                        if let Some((res, path)) = blob::read_file_want(&body) {
+                            let file = self
+                                .client_resources
+                                .iter()
+                                .filter(|c| c.name == res)
+                                .flat_map(|c| c.files.iter())
+                                .find(|f| f.1 == path)
+                                .map(|f| blob::file(&f.0, &f.1, &f.2));
+                            if let Some(f) = file {
+                                self.blob_to(id, blob::KIND_FILE, &f);
+                            }
+                        }
+                    }
                     blob::KIND_HELLO_VEHICLES if !p.vehicles => {
                         p.vehicles = true;
                         self.blob_to(id, blob::KIND_HELLO_VEHICLES, &[]);

@@ -1881,6 +1881,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
             g_blobKind = 0;
             if (g_cfg.scripts) {
                 sendBlob(14, {});                 // KIND_HELLO_LATENT: before the scripts, so none is sent whole
+                sendBlob(27, scripts::helloCache());  // KIND_HELLO_CACHE: the files we keep, so they are not sent again
                 sendBlob(1, {});                  // KIND_HELLO_SCRIPTS
             }
             sendBlob(9, {});                     // KIND_HELLO_CHAT: send us chat lines

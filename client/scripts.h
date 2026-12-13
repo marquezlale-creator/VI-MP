@@ -53,6 +53,8 @@ void onBlob(uint8_t kind, const std::vector<uint8_t>& body);
 void tick();
 // The server dropped us or we joined again: stop every resource (the server sends them again).
 void reset();
+// KIND_HELLO_CACHE's body: the resource files kept from earlier visits (filecache.h). Send before HELLO_SCRIPTS.
+std::vector<uint8_t> helloCache();
 // For the debug overlay: how many resources run, and the last error.
 size_t running();
 std::string lastError();

@@ -59,7 +59,7 @@ pub fn client_resource(r: &Resource, log: &mut Vec<String>) -> ClientResource {
         files.push((r.name.clone(), UI_PAGE_FILE.to_string(), page.into_bytes()));
     }
     let scripts = r.client_scripts().into_iter().filter(|s| s.ends_with(".lua")).collect();
-    ClientResource { name: r.name.clone(), files, scripts }
+    ClientResource { name: r.name.clone(), files, scripts, hashes: Vec::new() }
 }
 
 /// Every resource folder under `root` (a folder with a manifest), by name; `[category]` folders

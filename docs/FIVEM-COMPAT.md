@@ -323,7 +323,9 @@ second (`server/src/kvp.rs`). While the server runs:
 the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also through `ExecuteCommand` with the
 `command.<name>` right), `onResourceStop`, and `vimp_autoreload` (`docs/RESOURCES.md`). From scripts, `StartResource` and `StopResource`
 (no command right needed, as in FiveM; done once the calling script returns), a cancelable `onResourceStarting`
-and `onResourceListRefresh` (the idea of the script side comes from gecko-vimp).
+and `onResourceListRefresh` (the idea of the script side comes from gecko-vimp). Cached, verified download: a game keeps the files it got (by
+SHA-256, in `vimp-cache` beside vimp.ini, 512 MB at most) and the server sends a kept file's hash instead of its
+bytes (`docs/PROTOCOL.md`).
 
 **Possible and clear.**
 
@@ -334,7 +336,6 @@ and `onResourceListRefresh` (the idea of the script side comes from gecko-vimp).
 | `dependency` constraints (`/server:5000`, `/onesync`, `/gameBuild:...`) | Accept them and answer yes where it makes sense |
 | `server_only`, `lua54`, `game`, `fx_version`, `this_is_a_map` | Accept without complaining. `game 'gta5'` must not prevent loading |
 | `@resource/file.lua` in `shared_script` | This is how ox_lib is loaded. It is dropped on the client side today: it has to be sent |
-| Cached, verified download | Pending |
 | `SaveResourceFile` | Only inside the resource's folder |
 
 **Needs research.**

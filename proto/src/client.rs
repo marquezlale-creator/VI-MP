@@ -32,6 +32,12 @@ pub struct Client {
     challenge: Option<([u8; 16], bool)>,
     /// The server did not challenge but asked for the password: send it in clear (an older server).
     password_plain: bool,
+    /// Resource files kept from earlier visits, by SHA-256 (None: no cache). `hello_cache` tells the server; files
+    /// that come whole are kept here; a KIND_FILE_CACHED is taken from here, or asked for again.
+    pub cache: Option<std::collections::HashMap<[u8; 32], Vec<u8>>>,
+    /// Files asked for again, by resource: its START waits for them.
+    wanted: BTreeMap<String, usize>,
+    held_starts: BTreeMap<String, Vec<u8>>,
     /// The session's REBIND token (WELCOME), and when the server was last heard.
     pub token: Option<u64>,
     last_heard: Option<u64>,
@@ -119,6 +125,9 @@ impl Client {
             password: None,
             challenge: None,
             password_plain: false,
+            cache: None,
+            wanted: BTreeMap::new(),
+            held_starts: BTreeMap::new(),
             token: None,
             last_heard: None,
             last_rebind: None,
@@ -231,6 +240,44 @@ impl Client {
                                 self.blobs.push((blob::KIND_EVENT, event));
                             }
                         }
+                        // A file we keep: taken from the cache when its hash matches, else asked for whole.
+                        blob::KIND_FILE_CACHED => {
+                            let Some((res, path, hash)) = blob::read_file_cached(&body) else { return };
+                            let kept = self.cache.as_ref().and_then(|c| c.get(&hash)).filter(|b| crate::sha256::sha256(b) == hash).cloned();
+                            match kept {
+                                Some(bytes) => self.blobs.push((blob::KIND_FILE, blob::file(&res, &path, &bytes))),
+                                None => {
+                                    *self.wanted.entry(res.clone()).or_default() += 1;
+                                    self.send_blob(blob::KIND_FILE_WANT, &blob::file_want(&res, &path));
+                                }
+                            }
+                        }
+                        blob::KIND_FILE => {
+                            if let Some((res, _, bytes)) = blob::read_file(&body) {
+                                if let Some(c) = self.cache.as_mut() {
+                                    c.insert(crate::sha256::sha256(&bytes), bytes);
+                                }
+                                self.blobs.push((kind, body));
+                                // The last file asked for again: the START that waited goes now.
+                                if let Some(n) = self.wanted.get_mut(&res) {
+                                    *n -= 1;
+                                    if *n == 0 {
+                                        self.wanted.remove(&res);
+                                        if let Some(start) = self.held_starts.remove(&res) {
+                                            self.blobs.push((blob::KIND_START, start));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        blob::KIND_START => {
+                            let res = blob::read_start(&body).map(|s| s.0).unwrap_or_default();
+                            if self.wanted.contains_key(&res) {
+                                self.held_starts.insert(res, body);
+                            } else {
+                                self.blobs.push((kind, body));
+                            }
+                        }
                         _ => {
                             self.latent |= kind == blob::KIND_HELLO_LATENT;
                             self.on_vehicle_blob(kind, &body);
@@ -278,6 +325,12 @@ impl Client {
     }
 
     /// Say we take vehicles the server hands us (HELLO_VEHICLES).
+    /// Tells the server which files this client keeps (KIND_HELLO_CACHE): before HELLO_SCRIPTS.
+    pub fn hello_cache(&mut self) {
+        let list: Vec<u64> = self.cache.as_ref().map(|c| c.keys().map(blob::hash_prefix).collect()).unwrap_or_default();
+        self.send_blob(blob::KIND_HELLO_CACHE, &blob::hello_cache(&list));
+    }
+
     pub fn hello_vehicles(&mut self) {
         self.send_blob(blob::KIND_HELLO_VEHICLES, &[]);
     }

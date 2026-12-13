@@ -830,6 +830,7 @@ fn resources_and_script_events_over_a_lossy_network() {
         name: "voz".into(),
         files: vec![("voz".into(), "shared.lua".into(), b"Cfg = {}".to_vec()), ("voz".into(), "client/main.lua".into(), big.clone())],
         scripts: vec!["shared.lua".into(), "client/main.lua".into()],
+        ..Default::default()
     }]);
     let a = w.add("Ana");
     let old = w.add("Viejo");
@@ -858,6 +859,69 @@ fn resources_and_script_events_over_a_lossy_network() {
 /// A resource restarted while players are in: those who run scripts get STOP, the new files and
 /// START, in that order; a player who joins later gets only the new version; a stopped resource
 /// is not sent to later players.
+/// A second visit with the files kept (KIND_HELLO_CACHE): the server sends their hashes, not their bytes, and the
+/// client gets the same files; one it lost is asked for again, and its resource starts only once it came.
+#[test]
+fn a_second_visit_takes_kept_files_and_asks_for_a_lost_one() {
+    use std::collections::HashMap;
+    let big: Vec<u8> = (0..60_000u32).map(|i| (i % 253) as u8).collect();
+    let res = vimp_server::ClientResource {
+        name: "map".into(),
+        files: vec![("map".into(), "a.lua".into(), b"A = 1".to_vec()), ("map".into(), "big.bin".into(), big.clone())],
+        scripts: vec!["a.lua".into()],
+        ..Default::default()
+    };
+    let visit = |cache: HashMap<[u8; 32], Vec<u8>>, seed: u64| {
+        let mut w = World::new(Conditions::bad(0.10), seed);
+        w.core.set_client_resources(vec![res.clone()]);
+        let mut c = Client::new("Ana");
+        c.cache = Some(cache);
+        w.cl.push(c);
+        w.skew.push(1_000_037);
+        w.dead.push(false);
+        for _ in 0..3000 {
+            if w.cl[0].id.is_some() {
+                break;
+            }
+            w.frame();
+        }
+        w.cl[0].hello_cache();
+        w.cl[0].send_blob(vimp_proto::blob::KIND_HELLO_SCRIPTS, &[]);
+        let start = w.bytes_to_clients;
+        // As main.rs does: once its game says it runs scripts, the resources go.
+        let id = w.id(0);
+        for _ in 0..3000 {
+            if w.core.take_script_in().contains(&vimp_server::ScriptIn::ScriptsReady { id }) {
+                w.core.send_resources(id);
+                break;
+            }
+            w.frame();
+        }
+        w.run(8000, |_| {});
+        let files: Vec<(String, String, Vec<u8>)> =
+            w.cl[0].blobs.iter().filter(|b| b.0 == vimp_proto::blob::KIND_FILE).filter_map(|b| vimp_proto::blob::read_file(&b.1)).collect();
+        let started = w.cl[0].blobs.iter().position(|b| b.0 == vimp_proto::blob::KIND_START);
+        let last_file = w.cl[0].blobs.iter().rposition(|b| b.0 == vimp_proto::blob::KIND_FILE);
+        (w.bytes_to_clients - start, files, started.is_some_and(|s| last_file.is_some_and(|f| f < s)), w.cl.remove(0).cache.unwrap())
+    };
+    let (first_bytes, first_files, first_ok, cache) = visit(HashMap::new(), 41);
+    assert_eq!(first_files.len(), 2);
+    assert!(first_ok, "START after the files");
+    assert_eq!(cache.len(), 2, "both files kept");
+    let (second_bytes, second_files, second_ok, _) = visit(cache.clone(), 42);
+    eprintln!("first visit {first_bytes} B, second (files kept) {second_bytes} B");
+    assert!(second_bytes * 4 < first_bytes, "kept files are not sent again: {second_bytes} vs {first_bytes}");
+    assert_eq!(second_files.iter().map(|f| (&f.1, &f.2)).collect::<Vec<_>>(), first_files.iter().map(|f| (&f.1, &f.2)).collect::<Vec<_>>());
+    assert!(second_ok);
+    // The big file was lost from the cache (the client still said it had it): asked for, sent, then the START.
+    let mut lying = cache.clone();
+    let big_hash = vimp_proto::sha256::sha256(&big);
+    lying.insert(big_hash, b"not the file".to_vec());
+    let (_, third_files, third_ok, _) = visit(lying, 43);
+    assert!(third_files.iter().any(|f| f.1 == "big.bin" && f.2 == big), "the real file came, not the bad copy");
+    assert!(third_ok, "the START waited for it");
+}
+
 #[test]
 fn a_restarted_resource_reaches_players_in_and_later_with_20_percent_loss() {
     use vimp_proto::blob;
@@ -867,6 +931,7 @@ fn a_restarted_resource_reaches_players_in_and_later_with_20_percent_loss() {
         name: "hud".into(),
         files: vec![("hud".into(), "c.lua".into(), text.as_bytes().to_vec())],
         scripts: vec!["c.lua".into()],
+        ..Default::default()
     };
     w.core.set_client_resources(vec![v("v1")]);
     let a = w.add("Ana");

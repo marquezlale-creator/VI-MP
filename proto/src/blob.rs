@@ -76,6 +76,17 @@ pub const KIND_HELLO_LOGS: u8 = 25;
 pub const KIND_LOG: u8 = 26;
 /// The most a KIND_LOG carries: small, so that a lost piece holds back little of the reliable channel behind it.
 pub const LOG_CHUNK: usize = 1024;
+/// Client to server, before KIND_HELLO_SCRIPTS: the resource files I keep from earlier visits (any server), as u16
+/// count and count x u64, the first 8 bytes of each file's SHA-256. An older server ignores it. (Idea from
+/// gecko-vimp's cached download; written for VI:MP.)
+pub const KIND_HELLO_CACHE: u8 = 27;
+/// Server to client, in place of a KIND_FILE whose hash the client said it keeps: str resource, str path, then the
+/// file's whole SHA-256 (32 bytes). The client takes its kept file only if its hash is that one.
+pub const KIND_FILE_CACHED: u8 = 28;
+/// Client to server: str resource, str path: I do not have that file after all (KIND_FILE_CACHED): send it.
+pub const KIND_FILE_WANT: u8 = 29;
+/// The most hashes a KIND_HELLO_CACHE carries.
+pub const MAX_CACHE_HASHES: usize = 8192;
 
 /// The PvP rule in the KIND_HELLO_COMBAT answer.
 pub const PVP_OFF: u8 = 0;
@@ -256,6 +267,54 @@ pub fn read_start(mut b: &[u8]) -> Option<(String, Vec<String>)> {
         s.push(take_str(&mut b)?.to_string());
     }
     Some((r, s))
+}
+
+/// The first 8 bytes of a SHA-256, as KIND_HELLO_CACHE lists files.
+pub fn hash_prefix(h: &[u8; 32]) -> u64 {
+    u64::from_le_bytes(h[..8].try_into().unwrap())
+}
+
+pub fn hello_cache(prefixes: &[u64]) -> Vec<u8> {
+    let n = prefixes.len().min(MAX_CACHE_HASHES);
+    let mut v = Vec::with_capacity(2 + 8 * n);
+    v.extend_from_slice(&(n as u16).to_le_bytes());
+    for p in &prefixes[..n] {
+        v.extend_from_slice(&p.to_le_bytes());
+    }
+    v
+}
+
+pub fn read_hello_cache(b: &[u8]) -> Option<Vec<u64>> {
+    let n = u16::from_le_bytes(b.get(..2)?.try_into().ok()?) as usize;
+    if n > MAX_CACHE_HASHES || b.len() < 2 + 8 * n {
+        return None;
+    }
+    Some((0..n).map(|i| u64::from_le_bytes(b[2 + 8 * i..10 + 8 * i].try_into().unwrap())).collect())
+}
+
+pub fn file_cached(resource: &str, path: &str, hash: &[u8; 32]) -> Vec<u8> {
+    let mut v = Vec::new();
+    put_str(&mut v, resource);
+    put_str(&mut v, path);
+    v.extend_from_slice(hash);
+    v
+}
+
+pub fn read_file_cached(mut b: &[u8]) -> Option<(String, String, [u8; 32])> {
+    let r = take_str(&mut b)?.to_string();
+    let p = take_str(&mut b)?.to_string();
+    Some((r, p, b.get(..32)?.try_into().ok()?))
+}
+
+pub fn file_want(resource: &str, path: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    put_str(&mut v, resource);
+    put_str(&mut v, path);
+    v
+}
+
+pub fn read_file_want(mut b: &[u8]) -> Option<(String, String)> {
+    Some((take_str(&mut b)?.to_string(), take_str(&mut b)?.to_string()))
 }
 
 pub fn read_file(mut b: &[u8]) -> Option<(String, String, Vec<u8>)> {

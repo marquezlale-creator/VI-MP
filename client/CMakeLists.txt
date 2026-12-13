@@ -142,6 +142,10 @@ target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)
 
+# filecache_test: resource files kept between visits (filecache.h), in a folder of its own, no game.
+add_executable(filecache_test filecache_test.cpp)
+target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
+
 # sha256_test: SHA-256 and the password proof (sha256.h) against the server's vector, no game.
 add_executable(sha256_test sha256_test.cpp)
 target_compile_options(sha256_test PRIVATE /W4 /EHsc /utf-8)
