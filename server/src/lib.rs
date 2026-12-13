@@ -36,7 +36,7 @@ use std::sync::Arc;
 use vimp_proto::{blob, latent};
 use vimp_proto::{
     newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
-    DEFAULT_TICK_HZ, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
+    DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_TRAFFIC, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
     NODE_HEALTH, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
 };
 
@@ -70,6 +70,12 @@ fn identifiers_of(from: SocketAddr, name: &str, license: Option<&str>, key: Opti
 pub const PER_PACKET: usize = 27;
 /// Entities a player may claim besides its own.
 pub const MAX_CLAIMS: usize = 16;
+/// Shared population (Config::population): a player becomes a host unless a host is within POP_SPACING metres (in
+/// its bucket); its game shares its own people and cars within POP_RADIUS. Looked at every POP_EVERY_MS.
+pub const POP_SPACING: f32 = 150.0;
+pub const POP_RADIUS: u16 = 120;
+pub const POP_EVERY_MS: u64 = 1000;
+pub const MAX_POPULATION: u8 = 32;
 /// The most poses of one entity a snapshot carries besides its newest (those that came since the last tick).
 pub const FRESH_KEPT: usize = 3;
 /// Chat: at most this many lines from one player in `CHAT_WINDOW_MS`.
@@ -190,6 +196,10 @@ pub struct Config {
     /// flags change): in a crowd each client got every pose of everyone, N x 20 a second. Idea from sixm, which
     /// measured 40 and 80 players costing the same this way.
     pub crowd_near: usize,
+    /// vimp_population (0, off: a world with players only): one player in each area shares the game's own people
+    /// and cars, at most this many people (and half as many cars), and the others see them (ideas from ReVIved-MP,
+    /// sixm, gecko-vimp and GotTwoApples). MAX_POPULATION at most.
+    pub population: u8,
     /// vimp_password_plain (on by default): a password sent in clear in HELLO (an older vimp.asi) is taken. Off: only
     /// the proof of a CHALLENGE is (a newer vimp.asi never sends the password itself to a server that challenges).
     pub password_plain: bool,
@@ -237,6 +247,7 @@ impl Default for Config {
             relay_batch_ms: 10,
             death_messages: true,
             crowd_near: 20,
+            population: 0,
             password_plain: true,
             require_challenge: false,
             record: false,
@@ -463,6 +474,9 @@ struct Entity {
     /// Made by a server script (CreateVehicle): it stays until the script deletes it (or its resource stops), even
     /// with no one near.
     scripted: bool,
+    /// A person or car of a population host's game (vimp_population): it goes when its host leaves or stops hosting,
+    /// and is never handed to another player.
+    npc: bool,
 }
 
 impl Entity {
@@ -486,8 +500,26 @@ impl Entity {
             bucket: entities::DEFAULT_BUCKET,
             moves: combat::Bucket::new(MOVE_BURST),
             scripted: false,
+            npc: false,
         }
     }
+}
+
+/// Who hosts the population: players in `was` keep hosting while no earlier-kept host is within `spacing` of them;
+/// then the others, by id, each one with no host within `spacing` in its bucket. `players`: (id, bucket, position).
+pub fn population_hosts(players: &[(u16, i32, [f32; 3])], was: &HashSet<u16>, spacing: f32) -> HashSet<u16> {
+    let mut order: Vec<&(u16, i32, [f32; 3])> = players.iter().collect();
+    order.sort_by_key(|p| (!was.contains(&p.0), p.0));
+    let mut hosts: Vec<&(u16, i32, [f32; 3])> = Vec::new();
+    for p in order {
+        let near = hosts.iter().any(|h| {
+            h.1 == p.1 && (h.2[0] - p.2[0]).powi(2) + (h.2[1] - p.2[1]).powi(2) + (h.2[2] - p.2[2]).powi(2) < spacing * spacing
+        });
+        if !near {
+            hosts.push(p);
+        }
+    }
+    hosts.into_iter().map(|h| h.0).collect()
 }
 
 /// The entities an observer gets at the crowd rate: none while it sees `near` or fewer; else those past the nearest
@@ -583,6 +615,10 @@ pub struct Core {
     pub jumps: u64,
     /// When vehicles with no driver were last looked at (VEHICLE_REBALANCE_MS).
     rebalanced_at: u64,
+    /// Shared population: the hosts, the role each player was last told, and when they were last looked at.
+    pop_hosts: HashSet<u16>,
+    pop_told: HashMap<u16, u8>,
+    pop_at: u64,
     /// When each player's PvP state was last looked at.
     pvp_told_at: u64,
     /// A secret, random per start (the OS's): a CHALLENGE's salt is made of it, the address and the time, so the
@@ -677,6 +713,9 @@ impl Core {
             moves_dropped: 0,
             jumps: 0,
             rebalanced_at: 0,
+            pop_hosts: HashSet::new(),
+            pop_told: HashMap::new(),
+            pop_at: 0,
             pvp_told_at: 0,
             cookie_secret: {
                 use std::hash::BuildHasher;
@@ -1759,8 +1798,27 @@ impl Core {
                     self.to_seers(net, Item::Event { net, t, event, data });
                 }
             }
+            // A population host's own people and cars (vimp_population): only a host's, within its limits.
+            Item::Claim { local, kind } if kind == ENTITY_PED || kind == ENTITY_TRAFFIC => {
+                if self.cfg.population == 0 || !self.pop_hosts.contains(&id) {
+                    return;
+                }
+                let stored = if kind == ENTITY_PED { ENTITY_PED } else { ENTITY_VEHICLE };
+                let (max_peds, max_cars) = self.population_limits();
+                let have = self.entities.values().filter(|e| e.owner == id && e.npc && e.kind == stored).count();
+                if have >= if kind == ENTITY_PED { max_peds } else { max_cars } as usize {
+                    return;
+                }
+                let net = self.free_id();
+                let bucket = self.players.get(&id).map(|p| p.bucket).unwrap_or(entities::DEFAULT_BUCKET);
+                let mut ent = Entity::new(id, stored, BTreeMap::new());
+                ent.bucket = bucket;
+                ent.npc = true;
+                self.entities.insert(net, ent);
+                self.players.get_mut(&id).unwrap().tx.push(Item::Entity { net, owner: id, kind: stored, local });
+            }
             Item::Claim { local, kind } => {
-                let claimed = self.entities.values().filter(|e| e.owner == id).count() - 1;
+                let claimed = self.entities.values().filter(|e| e.owner == id && !e.npc).count() - 1;
                 if kind == ENTITY_PLAYER || claimed >= MAX_CLAIMS {
                     return;
                 }
@@ -2233,6 +2291,73 @@ impl Core {
         }
     }
 
+    /// The most people and cars one population host shares.
+    fn population_limits(&self) -> (u8, u8) {
+        let n = self.cfg.population.min(MAX_POPULATION);
+        (n, n.div_ceil(2))
+    }
+
+    /// The role a player was last told (blob::POP_*), for the tests and the console.
+    pub fn population_role(&self, id: u16) -> u8 {
+        self.pop_told.get(&id).copied().unwrap_or(blob::POP_OFF)
+    }
+
+    /// Every POP_EVERY_MS: who hosts the population; each player told its role when it changes, and the people and
+    /// cars of a player who stopped hosting removed (the new host's game shares its own).
+    fn population_step(&mut self, now: u64) {
+        if now.saturating_sub(self.pop_at) < POP_EVERY_MS && self.pop_at != 0 {
+            return;
+        }
+        self.pop_at = now.max(1);
+        let players: Vec<(u16, i32, [f32; 3])> =
+            self.players.iter().filter_map(|(&id, p)| self.player_pos(id).map(|pos| (id, p.bucket, pos))).collect();
+        let hosts = if self.cfg.population == 0 { HashSet::new() } else { population_hosts(&players, &self.pop_hosts, POP_SPACING) };
+        let stopped: Vec<u16> = self.pop_hosts.difference(&hosts).copied().collect();
+        for host in stopped {
+            let npcs: Vec<u16> = self.entities.iter().filter(|(_, e)| e.npc && e.owner == host).map(|(&n, _)| n).collect();
+            for net in npcs {
+                self.remove_entity(net);
+            }
+        }
+        self.pop_hosts = hosts;
+        // Left behind: a host's game lets go of what is past its radius, but one that walked or drove off fast (or
+        // never said so) would leave people standing still in the others' games.
+        let far = f32::from(POP_RADIUS) * 2.0;
+        let behind: Vec<u16> = self
+            .entities
+            .iter()
+            .filter(|(_, e)| e.npc)
+            .filter(|(_, e)| match (e.pose, self.player_pos(e.owner)) {
+                (Some((_, p)), Some(h)) => (p.pos[0] - h[0]).powi(2) + (p.pos[1] - h[1]).powi(2) + (p.pos[2] - h[2]).powi(2) > far * far,
+                _ => false,
+            })
+            .map(|(&n, _)| n)
+            .collect();
+        for net in behind {
+            self.remove_entity(net);
+        }
+        let (max_peds, max_cars) = self.population_limits();
+        self.pop_told.retain(|id, _| players.iter().any(|p| p.0 == *id));
+        for (id, _, _) in players {
+            let role = if self.cfg.population == 0 {
+                blob::POP_OFF
+            } else if self.pop_hosts.contains(&id) {
+                blob::POP_HOST
+            } else {
+                blob::POP_GUEST
+            };
+            let told = self.pop_told.get(&id).copied();
+            // Off is said only to a player once told something else (an older server never says it).
+            if told == Some(role) || (told.is_none() && role == blob::POP_OFF) {
+                continue;
+            }
+            self.pop_told.insert(id, role);
+            let mut body = vec![role, max_peds, max_cars];
+            body.extend_from_slice(&POP_RADIUS.to_le_bytes());
+            self.blob_to(id, blob::KIND_POPULATION, &body);
+        }
+    }
+
     fn blob_to(&mut self, id: u16, kind: u8, body: &[u8]) {
         if let Some(p) = self.players.get_mut(&id) {
             for it in blob::split(kind, body) {
@@ -2311,7 +2436,7 @@ impl Core {
         for net in owned {
             let e = &self.entities[&net];
             match e.pose {
-                Some((_, pose)) if e.kind == ENTITY_VEHICLE && (anyone || e.scripted) => {
+                Some((_, pose)) if e.kind == ENTITY_VEHICLE && !e.npc && (anyone || e.scripted) => {
                     let to = self.nearest_capable(pose.pos, &[]).unwrap_or(0);
                     self.hand_over(net, to, blob::OWNER_LEFT);
                 }
@@ -2589,7 +2714,7 @@ impl Core {
         self.rebalanced_at = now;
         let mut moves = Vec::new();
         for (&net, e) in &self.entities {
-            if e.kind != ENTITY_VEHICLE || e.seats.contains_key(&-1) || e.handed_at.is_some() {
+            if e.kind != ENTITY_VEHICLE || e.npc || e.seats.contains_key(&-1) || e.handed_at.is_some() {
                 continue;
             }
             // An older client keeps its own vehicles.
@@ -2704,6 +2829,7 @@ impl Core {
         self.kicked.retain(|_, k| now < k.until);
         self.connecting_step(now);
         self.vehicles_step(now);
+        self.population_step(now);
         self.pvp_step(now);
         self.combat_log(now);
         self.drops_step(now);

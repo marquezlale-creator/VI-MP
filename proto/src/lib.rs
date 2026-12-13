@@ -111,6 +111,8 @@ pub const ITEM_BLOB: u8 = 6;
 pub const ENTITY_PLAYER: u8 = 1;
 pub const ENTITY_VEHICLE: u8 = 2;
 pub const ENTITY_PED: u8 = 3;
+/// In a CLAIM only: a vehicle of the game's own traffic, shared by a population host (it becomes an ENTITY_VEHICLE).
+pub const ENTITY_TRAFFIC: u8 = 4;
 
 // Node kinds (the state of an entity that changes now and then).
 /// The player's name (UTF-8, at most 32 bytes).

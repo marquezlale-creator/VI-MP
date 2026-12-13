@@ -85,6 +85,13 @@ pub const KIND_HELLO_CACHE: u8 = 27;
 pub const KIND_FILE_CACHED: u8 = 28;
 /// Client to server: str resource, str path: I do not have that file after all (KIND_FILE_CACHED): send it.
 pub const KIND_FILE_WANT: u8 = 29;
+/// Server to client, shared population (vimp_population): u8 role (0 off, 1 guest: the world stays empty and the
+/// host's people and cars are shown, 2 host: the game's own people and cars near it are shared), u8 the most people
+/// it shares, u8 the most cars, u16 the radius in metres.
+pub const KIND_POPULATION: u8 = 30;
+pub const POP_OFF: u8 = 0;
+pub const POP_GUEST: u8 = 1;
+pub const POP_HOST: u8 = 2;
 /// The most hashes a KIND_HELLO_CACHE carries.
 pub const MAX_CACHE_HASHES: usize = 8192;
 

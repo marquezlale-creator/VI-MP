@@ -2685,3 +2685,103 @@ fn utc_dates_and_file_safe_names() {
     assert_eq!(vimp_server::file_safe("a b/c\\d..e"), "a_b_c_d__e");
     assert_eq!(vimp_server::file_safe(""), "player");
 }
+
+#[test]
+fn shared_population_one_host_per_area_and_its_people_go_with_it() {
+    use vimp_proto::{blob, ENTITY_PED, ENTITY_TRAFFIC};
+    let roles = |w: &World, i: usize| -> Vec<u8> { w.cl[i].blobs.iter().filter(|b| b.0 == blob::KIND_POPULATION).map(|b| b.1[0]).collect() };
+    // Off by default: nobody is told anything, and a person cannot be claimed.
+    let mut w = World::new(Conditions::bad(0.0), 3);
+    let a = w.add("Ana");
+    w.run(2500, |w| w.walk(a, at(0.0)));
+    assert!(roles(&w, a).is_empty());
+    w.cl[a].claim(1, ENTITY_PED);
+    w.run(1000, |w| w.walk(a, at(0.0)));
+    assert!(w.cl[a].mine.is_empty(), "no shared population: no people");
+
+    let mut w = World::new(Conditions::bad(0.10), 4);
+    w.core.cfg.population = 4;
+    let (a, b, c) = (w.add("Ana"), w.add("Beto"), w.add("Caro"));
+    let walk = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(40.0));
+        w.walk(c, at(2000.0));
+    };
+    w.run(4000, walk);
+    let (ida, idb, idc) = (w.id(a), w.id(b), w.id(c));
+    assert_eq!(w.core.population_role(ida), blob::POP_HOST, "the first in an area hosts");
+    assert_eq!(w.core.population_role(idb), blob::POP_GUEST, "40 m from a host");
+    assert_eq!(w.core.population_role(idc), blob::POP_HOST, "2 km away: an area of its own");
+    assert_eq!(roles(&w, a).last(), Some(&blob::POP_HOST));
+    let told = w.cl[a].blobs.iter().rev().find(|b| b.0 == blob::KIND_POPULATION).unwrap().1.clone();
+    assert_eq!(told, vec![blob::POP_HOST, 4, 2, 120, 0], "role, people, cars, radius");
+    // A guest's claims of people are refused; the host's go up to its limits (4 people, 2 cars).
+    w.cl[b].claim(1, ENTITY_PED);
+    for l in 1..=6 {
+        w.cl[a].claim(l, ENTITY_PED);
+    }
+    for l in 11..=13 {
+        w.cl[a].claim(l, ENTITY_TRAFFIC);
+    }
+    w.run(2000, walk);
+    assert!(w.cl[b].mine.is_empty());
+    assert_eq!(w.cl[a].mine.len(), 6, "4 people and 2 cars: {:?}", w.cl[a].mine);
+    let person = w.cl[a].mine[&1];
+    let car = w.cl[a].mine[&11];
+    w.run(2000, |w| {
+        walk(w);
+        if w.now % 50 == 0 {
+            let l = w.local(a);
+            w.cl[a].send_move(person, at(5.0), l);
+            w.cl[a].send_move(car, at(9.0), l);
+        }
+    });
+    assert_eq!((w.cl[b].remotes[&person].owner, w.cl[b].remotes[&person].kind), (ida, ENTITY_PED));
+    assert_eq!(w.cl[b].remotes[&car].kind, ENTITY_VEHICLE, "a traffic car is a vehicle to the others");
+    // The host walks away: B hosts its own area now, and A's people and cars are gone from B's game.
+    w.run(4000, |w| {
+        w.walk(a, at(900.0));
+        w.walk(b, at(40.0));
+        w.walk(c, at(2000.0));
+    });
+    assert_eq!(w.core.population_role(idb), blob::POP_HOST);
+    assert!(!w.cl[b].remotes.contains_key(&person) && !w.cl[b].remotes.contains_key(&car), "left behind by its host: removed");
+    assert_eq!(w.core.population_role(ida), blob::POP_HOST, "alone at 900 m: a host still");
+    // B, hosting now, shares a car beside C's way; when B leaves, the car goes with it, never handed to anyone.
+    w.cl[b].claim(21, ENTITY_TRAFFIC);
+    w.run(1500, |w| {
+        w.walk(a, at(900.0));
+        w.walk(b, at(40.0));
+        w.walk(c, at(2000.0));
+    });
+    let bcar = w.cl[b].mine[&21];
+    w.run(1500, |w| {
+        w.walk(a, at(900.0));
+        w.walk(b, at(40.0));
+        if w.now % 50 == 0 {
+            let l = w.local(b);
+            w.cl[b].send_move(bcar, at(45.0), l);
+        }
+    });
+    assert_eq!(w.core.vehicle_owner(bcar), Some((idb, 0)));
+    for _ in 0..8 {
+        let bye = w.cl[b].bye();
+        w.net.send(w.now, b + 1, SERVER, bye);
+    }
+    w.dead[b] = true;
+    w.run(3000, |w| w.walk(a, at(900.0)));
+    assert_eq!(w.core.vehicle_owner(bcar), None, "the traffic car went with its host");
+}
+
+#[test]
+fn population_hosts_stay_put_and_buckets_are_apart() {
+    use std::collections::HashSet;
+    use vimp_server::population_hosts;
+    let p = |id: u16, bucket: i32, x: f32| (id, bucket, [x, 0.0, 0.0]);
+    let none = HashSet::new();
+    assert_eq!(population_hosts(&[p(1, 0, 0.0), p(2, 0, 100.0), p(3, 0, 200.0)], &none, 150.0), HashSet::from([1, 3]));
+    // 2 hosted before: it keeps hosting, and 1 and 3 (within 150 m of it) do not.
+    assert_eq!(population_hosts(&[p(1, 0, 0.0), p(2, 0, 100.0), p(3, 0, 200.0)], &HashSet::from([2]), 150.0), HashSet::from([2]));
+    // Another routing bucket is another world.
+    assert_eq!(population_hosts(&[p(1, 0, 0.0), p(2, 7, 10.0)], &none, 150.0), HashSet::from([1, 2]));
+}
