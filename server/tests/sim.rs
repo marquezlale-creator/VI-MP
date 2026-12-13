@@ -1374,7 +1374,7 @@ mod handover {
                 if w.cl[a].id.is_some() {
                     break;
                 }
-                if b_takes && w.now % 50 == 0 && w.cl[b].driving.contains_key(&car) {
+                if b_takes && w.now.is_multiple_of(50) && w.cl[b].driving.contains_key(&car) {
                     let l = w.local(b);
                     w.cl[b].send_vehicle_move(car, at(4.0), l);
                 }

@@ -1262,8 +1262,11 @@ fn db_value(v: &Value) -> Result<crate::db::Value, String> {
     })
 }
 
+/// A query's parameters: in order (`?`), and by name.
+type DbParams = (Vec<crate::db::Value>, Vec<(String, crate::db::Value)>);
+
 /// A parameters table: its list part in order (`?`), its string keys by name (`@name`, `:name`).
-fn db_params(v: &Value) -> Result<(Vec<crate::db::Value>, Vec<(String, crate::db::Value)>), String> {
+fn db_params(v: &Value) -> Result<DbParams, String> {
     let mut list = Vec::new();
     let mut named = Vec::new();
     if let Value::Table(t) = v {

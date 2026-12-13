@@ -183,7 +183,7 @@ impl Audit {
         out.push(Check {
             name: "round trip",
             value: if r.is_empty() { "no PONG".into() } else { format!("p50 {} ms, p95 {} ms", pct(0.5), pct(0.95)) },
-            verdict: if r.is_empty() { Verdict::Warn } else if pct(0.95) > 250 { Verdict::Warn } else { Verdict::Ok },
+            verdict: if r.is_empty() || pct(0.95) > 250 { Verdict::Warn } else { Verdict::Ok },
         });
         out
     }
