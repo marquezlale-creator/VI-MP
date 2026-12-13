@@ -29,6 +29,8 @@ const SEND_HZ: u64 = 20;
 
 struct Cfg {
     server: SocketAddr,
+    /// --server room:<code>@<introducer>: the room, and the introducer that knows the server's address.
+    room: Option<(String, SocketAddr)>,
     count: usize,
     prefix: String,
     radius: f32,
@@ -71,7 +73,7 @@ struct Cfg {
 
 fn usage() -> ! {
     eprintln!(
-        "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT}] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
+        "vimp-bot [--server 127.0.0.1:{DEFAULT_PORT} | room:<code>@<introducer>] [--count 3] [--prefix bot] [--radius 5] [--speed 1.4]\n\
          \x20        [--center x,y,z] [--model 0x32EDCFD0174003E8] [--wander] [--seconds N] [--names Ana,Mateo] [--showcase]\n\
          \x20        [--activities [--car-model 0xAB8A9425D879B1C4] [--gun 0x362C337E]]   (walk, jump, sprint, shoot, drive)\n\
          \x20        [--degrees]   (headings in degrees, as before; radians by default, as the game reads them)\n\
@@ -87,6 +89,7 @@ fn usage() -> ! {
 fn cfg() -> Cfg {
     let mut c = Cfg {
         server: format!("127.0.0.1:{DEFAULT_PORT}").parse().unwrap(),
+        room: None,
         count: 3,
         prefix: "bot".into(),
         radius: 5.0,
@@ -139,9 +142,12 @@ fn cfg() -> Cfg {
         }
         let v = a.next().unwrap_or_else(|| usage());
         match k.as_str() {
-            "--server" => {
-                c.server = v.to_socket_addrs().ok().and_then(|mut i| i.next()).unwrap_or_else(|| usage())
-            }
+            "--server" => match vimp_proto::rendezvous::parse_room_address(&v) {
+                Some((room, intro)) => {
+                    c.room = Some((room, intro.to_socket_addrs().ok().and_then(|mut i| i.find(|a| a.is_ipv4())).unwrap_or_else(|| usage())))
+                }
+                None => c.server = v.to_socket_addrs().ok().and_then(|mut i| i.next()).unwrap_or_else(|| usage()),
+            },
             "--count" => c.count = v.parse().unwrap_or_else(|_| usage()),
             "--prefix" => c.prefix = v,
             "--names" => c.names = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
@@ -255,8 +261,28 @@ fn gait(vel: [f32; 3]) -> u8 {
 }
 
 /// --audit: joins, stands still for `secs` after WELCOME, prints the report; the exit code is 1 on any FAIL.
-fn run_audit(c: &Cfg, secs: u64) -> i32 {
+/// A bot's socket; with --server room:..., the introducer is asked from it first (it sets the server's address).
+fn bot_socket(c: &mut Cfg) -> UdpSocket {
     let sock = UdpSocket::bind("0.0.0.0:0").expect("socket");
+    if let Some((room, intro)) = c.room.clone() {
+        match vimp_proto::rendezvous::lookup(&sock, intro, &room, Duration::from_secs(5)) {
+            Ok(a) => {
+                if a != c.server {
+                    println!("room {room}: the server is at {a}");
+                }
+                c.server = a;
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    sock
+}
+
+fn run_audit(c: &mut Cfg, secs: u64) -> i32 {
+    let sock = bot_socket(c);
     sock.set_nonblocking(true).expect("nonblocking");
     let mut cl = Client::new(&format!("{}-audit", c.prefix));
     let mut audit = audit::Audit::default();
@@ -303,7 +329,7 @@ fn run_audit(c: &Cfg, secs: u64) -> i32 {
 fn main() {
     let mut c = cfg();
     if let Some(secs) = c.audit {
-        std::process::exit(run_audit(&c, secs));
+        std::process::exit(run_audit(&mut c, secs));
     }
     let recording = c.replay.as_deref().map(|path| {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
@@ -321,9 +347,11 @@ fn main() {
         println!("replay: {} rows, {:.1} s, model 0x{:016X}", rows.len(), rows.last().unwrap().0 as f32 / 1000.0, c.model);
         rows
     });
-    let mut bots: Vec<Bot> = (0..c.count)
-        .map(|i| {
-            let sock = UdpSocket::bind("0.0.0.0:0").expect("socket");
+    let socks: Vec<UdpSocket> = (0..c.count).map(|_| bot_socket(&mut c)).collect();
+    let mut bots: Vec<Bot> = socks
+        .into_iter()
+        .enumerate()
+        .map(|(i, sock)| {
             sock.set_nonblocking(true).expect("nonblocking");
             let phase = i as f32 * std::f32::consts::TAU / c.count.max(1) as f32;
             let name = c.names.get(i).cloned().unwrap_or_else(|| format!("{}{}", c.prefix, i + 1));

@@ -145,7 +145,7 @@ jobs:
         if: steps.ver.outputs.skip != 'true' && vars.WINDOWS_SIGNING == 'true'
         run: |
           $files = @(
-            'target/release/vimp.exe', 'target/release/vimp-server.exe', 'target/release/vimp-bot.exe',
+            'target/release/vimp.exe', 'target/release/vimp-server.exe', 'target/release/vimp-bot.exe', 'target/release/vimp-introducer.exe',
             'build/client/Release/vimp.asi',
             "$env:VICEHOOK_DIR/build/Release/ViceHook.dll", "$env:VICEHOOK_DIR/build/Release/xinput1_4.dll"
           )

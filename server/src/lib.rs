@@ -16,6 +16,7 @@ pub mod entities;
 pub mod drops;
 pub mod guard;
 pub mod http;
+pub mod introducer;
 pub mod ident;
 pub mod kvp;
 pub mod luaval;

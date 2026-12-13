@@ -24,6 +24,7 @@ pub mod sha256;
 pub mod joincode;
 pub mod identity;
 pub mod model;
+pub mod rendezvous;
 mod timeline;
 pub use timeline::Timeline;
 

@@ -108,8 +108,10 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 2. **Shared traffic and pedestrians** (ReVIved-MP, sixm, gecko-vimp, GotTwoApples): one player's game drives the
    NPCs near a group. VI:MP decided on a world with players only (FIVEM-COMPAT decision 3); this is a product choice
    and a large client feature that needs testing in the game.
-3. **NAT punching and a relay** (sixm, gecko-vimp, Kerosene, Menyoo): they need a public service to meet at, which
-   this repository does not run. Done instead: join codes (an address as 10 characters, `vimp code`) and UPnP.
+3. **A relay** (sixm, gecko-vimp, Kerosene, Menyoo): passing the game's traffic through a public machine costs its
+   owner bandwidth for every player, so it is left to whoever runs one. NAT punching is done: `vimp-introducer`,
+   `sv_introducer` and `room:<code>@<introducer>` (docs/INTRODUCER.md), with join codes and UPnP; only two
+   "symmetric" NATs still need a relay.
 4. **Signed masterlist heartbeats** (sixm, gecko-vimp): done on the server side (`server.key`, `t`/`key`/`sig`,
    docs/MASTERLIST.md); the masterlist service, which this repository does not hold, has to start checking them
    (`master::check_signed` is the check). Signed updates are ready and off until the owners make a release key

@@ -86,6 +86,10 @@ in `server.cfg`); versions without it never contact the masterlist.
   IP address and lists it, with those fields, for anyone to see. `sv_masterUrl` in `server.cfg` sends it to another
   `http(s)://` address instead.
 
+- **An introducer**, only with `sv_introducer` in `server.cfg` (a server) or a `room:` address (a player): every
+  20 s the server sends it a REGISTER signed with `server.key` (its public key, the time, the signature); a player
+  sends the room's code once. The introducer sees both sides' public addresses and gives each to the other, which is
+  what NAT punching needs; no game traffic goes through it (docs/INTRODUCER.md).
 - **Discord status**, only with a Discord application id (the server's `SetDiscordAppId` or `discord_app_id` in
   `config.ini`) and the Discord app running: `vimp play --wait` writes to Discord's local pipe on the same PC what
   the player is doing (docs/DISCORD.md). The server's address only with `discord_show_server 1`; `discord 0` turns

@@ -34,6 +34,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "sha256.h"
+#include "rendezvous.h"
 #include "status.h"
 #include "identity.h"
 #include "anim.h"
@@ -705,9 +706,98 @@ SOCKET g_sock = INVALID_SOCKET;
 sockaddr_storage g_server{};
 int g_serverLen = 0;
 
+bool openPlainSocket();
+
+// server=room:<code>@<introducer>: asks the introducer, from the socket the game then uses, where the server is
+// (rendezvous.h). Up to 5 s, once at start. Sets g_sock and g_server.
+bool openRoomSocket(const std::string& room, const std::string& host, const std::string& port) {
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0 || !res) {
+        logf("room %s: cannot resolve the introducer %s", room.c_str(), host.c_str());
+        return false;
+    }
+    sockaddr_storage intro{};
+    std::memcpy(&intro, res->ai_addr, res->ai_addrlen);
+    const int introLen = static_cast<int>(res->ai_addrlen);
+    const int family = res->ai_family;
+    freeaddrinfo(res);
+    g_sock = socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (g_sock == INVALID_SOCKET) { logf("socket failed: %d", WSAGetLastError()); return false; }
+    const std::vector<uint8_t> ask = rdv::lookup(room);
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        sendto(g_sock, reinterpret_cast<const char*>(ask.data()), static_cast<int>(ask.size()), 0,
+               reinterpret_cast<const sockaddr*>(&intro), introLen);
+        fd_set rd;
+        FD_ZERO(&rd);
+        FD_SET(g_sock, &rd);
+        timeval tv{0, 500000};
+        if (select(0, &rd, nullptr, nullptr, &tv) <= 0) continue;
+        uint8_t buf[64];
+        sockaddr_storage from{};
+        int fromLen = sizeof from;
+        const int n = recvfrom(g_sock, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
+        if (n <= 0) continue;
+        const rdv::Intro r = rdv::parseIntro(buf, static_cast<size_t>(n));
+        if (!r.valid) continue;
+        if (!r.found) {
+            logf("room %s: the introducer %s knows no such server (is it running, with sv_introducer?)", room.c_str(), host.c_str());
+            return false;
+        }
+        g_server = {};
+        if (r.family == 4 && family == AF_INET) {
+            auto* a = reinterpret_cast<sockaddr_in*>(&g_server);
+            a->sin_family = AF_INET;
+            std::memcpy(&a->sin_addr, r.ip, 4);
+            a->sin_port = htons(r.port);
+            g_serverLen = sizeof(sockaddr_in);
+        } else if (r.family == 6 && family == AF_INET6) {
+            auto* a = reinterpret_cast<sockaddr_in6*>(&g_server);
+            a->sin6_family = AF_INET6;
+            std::memcpy(&a->sin6_addr, r.ip, 16);
+            a->sin6_port = htons(r.port);
+            g_serverLen = sizeof(sockaddr_in6);
+        } else {
+            logf("room %s: the server's address is of another IP family than the introducer's", room.c_str());
+            return false;
+        }
+        char text[64] = {};
+        inet_ntop(family, family == AF_INET ? static_cast<void*>(&reinterpret_cast<sockaddr_in*>(&g_server)->sin_addr)
+                                            : static_cast<void*>(&reinterpret_cast<sockaddr_in6*>(&g_server)->sin6_addr),
+                  text, sizeof text);
+        logf("room %s: the server is at %s port %u", room.c_str(), text, r.port);
+        return true;
+    }
+    logf("room %s: the introducer %s did not answer in 5 s", room.c_str(), host.c_str());
+    return false;
+}
+
 bool openSocket() {
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { logf("WSAStartup failed"); return false; }
+    std::string room, introHost, introPort;
+    if (rdv::parseRoomAddress(g_cfg.server, room, introHost, introPort)) {
+        if (!openRoomSocket(room, introHost, introPort)) {
+            if (g_sock != INVALID_SOCKET) closesocket(g_sock);
+            g_sock = INVALID_SOCKET;
+            return false;
+        }
+    } else if (!openPlainSocket()) {
+        return false;
+    }
+    u_long nb = 1;
+    ioctlsocket(g_sock, FIONBIO, &nb);
+    // Without this, an ICMP "port unreachable" (server not up yet) fails later receives.
+    BOOL off = FALSE;
+    DWORD ret = 0;
+    WSAIoctl(g_sock, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, nullptr, 0, &ret, nullptr,
+             nullptr);
+    logf("socket ready for %s", g_cfg.server.c_str());
+    return true;
+}
+
+bool openPlainSocket() {
     std::string host = g_cfg.server, port = "7788";
     size_t colon = host.rfind(':');
     if (colon != std::string::npos && host.find(':') == colon) {  // host:port (not a bare IPv6 address)
@@ -726,14 +816,6 @@ bool openSocket() {
     g_sock = socket(res->ai_family, SOCK_DGRAM, IPPROTO_UDP);
     freeaddrinfo(res);
     if (g_sock == INVALID_SOCKET) { logf("socket failed: %d", WSAGetLastError()); return false; }
-    u_long nb = 1;
-    ioctlsocket(g_sock, FIONBIO, &nb);
-    // Without this, an ICMP "port unreachable" (server not up yet) fails later receives.
-    BOOL off = FALSE;
-    DWORD ret = 0;
-    WSAIoctl(g_sock, _WSAIOW(IOC_VENDOR, 12) /* SIO_UDP_CONNRESET */, &off, sizeof off, nullptr, 0, &ret, nullptr,
-             nullptr);
-    logf("socket ready for %s", g_cfg.server.c_str());
     return true;
 }
 

@@ -12,7 +12,7 @@ fail=0
 # The player's key's test links third_party/ed25519 (C).
 cc="${CC:-cc}"
 for f in fe ge keypair sc sha512 sign verify; do "$cc" -O2 -c -Ithird_party/ed25519 "third_party/ed25519/$f.c" -o "$out/ed_$f.o"; done
-for t in follow interp netlost anim jitter pending logup aim arm outfit combat sha256 filecache status identity; do
+for t in follow interp netlost anim jitter pending logup aim arm outfit combat sha256 filecache status identity rendezvous; do
     extra=""
     [ "$t" = identity ] && extra="-Ithird_party/ed25519 $out/ed_*.o"
     # shellcheck disable=SC2086

@@ -132,6 +132,13 @@ cannot help. The router must have UPnP on. With the forward made, the server win
 address in 10 characters, to read out to friends; `vimp play 6B01R-GA7KC` joins it, and `vimp code <ip:port>` makes one
 by hand.
 
+When UPnP cannot help (it is off, or the provider shares one address among many homes), a **room** can: `set
+sv_introducer "intro.example.org"` points the server at an introducer, a small meeting service anyone can run on a
+machine with a public address (`vimp-introducer`, in the release). The server window then says
+`room:YPSDKH22SFXS@intro.example.org`, and `vimp play room:YPSDKH22SFXS@intro.example.org` joins it: the introducer
+tells each side the other's address and the routers let the game through (NAT punching). The game itself never goes
+through the introducer. See [`docs/INTRODUCER.md`](docs/INTRODUCER.md).
+
 To run it on a server or a hosting panel instead, see [`examples/`](examples/) (Pterodactyl so far).
 
 ## Event limits

@@ -40,6 +40,7 @@ fn usage() -> ! {
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to). sv_upnp 1: the home router forwards the port (UPnP).
+         sv_introducer host[:port]: players reach a server with no open port through that introducer (room:<code>).
          Console: start/stop/restart/ensure <resource>, refresh (set vimp_autoreload 1 in the cfg to
          restart a resource when its files change), say <text>, resmon, quit, kick <id> [reason], ban <id|identifier>
          [minutes] [reason], unban <identifier|#n>, banlist (bans.json beside the cfg), the ACE commands and
@@ -56,6 +57,8 @@ struct Opts {
     master: Option<String>,
     /// sv_upnp 1: forward the port on the home router (`vimp_server::upnp`).
     upnp: bool,
+    /// sv_introducer host[:port]: keep a room there for players behind no open port (`vimp_server::introducer`).
+    introducer: Option<String>,
 }
 
 fn parse_spawn(s: &str) -> Option<[f32; 4]> {
@@ -67,7 +70,7 @@ fn parse_spawn(s: &str) -> Option<[f32; 4]> {
 }
 
 fn config() -> (String, Config, Opts) {
-    let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None, upnp: false };
+    let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None, upnp: false, introducer: None };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
@@ -243,6 +246,9 @@ fn config() -> (String, Config, Opts) {
                     Some("1") | Some("true") | Some("on") => o.upnp = true,
                     None | Some("") | Some("0") | Some("false") | Some("off") => {}
                     Some(v) => log(&format!("server.cfg: sv_upnp {v} is not 0 or 1: no port forwarding")),
+                }
+                if let Some(i) = cfg.var("sv_introducer").map(str::trim).filter(|i| !i.is_empty() && *i != "0") {
+                    o.introducer = Some(i.to_string());
                 }
                 if o.resources.is_none() {
                     o.resources = cfg.var("vimp_resources").filter(|r| !r.trim().is_empty()).map(str::to_string);
@@ -649,6 +655,29 @@ fn main() {
             None
         }
     };
+    // The server's own key (server.key beside server.cfg): it signs masterlist heartbeats and holds the introducer room.
+    let key_path = opts.cfg_path.as_deref().map(std::path::Path::new).and_then(|p| p.parent()).unwrap_or(std::path::Path::new(".")).join("server.key");
+    let server_key = if opts.master.is_some() || opts.introducer.is_some() { vimp_server::master::server_key(&key_path) } else { None };
+    let mut introducer = match (&opts.introducer, server_key) {
+        (None, _) => None,
+        (Some(i), None) => {
+            log(&format!("introducer: cannot read or write {}: no room at {i}", key_path.display()));
+            None
+        }
+        (Some(i), Some(k)) => {
+            let with_port = if i.contains(':') { i.clone() } else { format!("{i}:{}", vimp_proto::rendezvous::DEFAULT_PORT) };
+            match std::net::ToSocketAddrs::to_socket_addrs(&with_port).ok().and_then(|mut a| a.find(|a| a.is_ipv4() == sock.local_addr().map(|l| l.is_ipv4()).unwrap_or(true))) {
+                Some(addr) => {
+                    log(&format!("introducer: keeping room {} at {addr}", vimp_proto::rendezvous::room_of(&vimp_proto::identity::sign_bytes(&k, b"").0)));
+                    Some(vimp_server::introducer::HostLink::new(addr, k))
+                }
+                None => {
+                    log(&format!("introducer: cannot resolve {with_port}: no room"));
+                    None
+                }
+            }
+        }
+    };
     let mut master = match &opts.master {
         Some(url) => {
             if bind.starts_with("127.") || bind.starts_with("localhost") {
@@ -656,9 +685,7 @@ fn main() {
             }
             log(&format!("masterlist: publishing to {url} every {} s", vimp_server::master::INTERVAL.as_secs()));
             let mut m = vimp_server::master::Master::new(url, Instant::now());
-            let dir = opts.cfg_path.as_deref().map(std::path::Path::new).and_then(|p| p.parent()).unwrap_or(std::path::Path::new("."));
-            let key_path = dir.join("server.key");
-            m.key = vimp_server::master::server_key(&key_path);
+            m.key = server_key;
             match &m.key {
                 Some(k) => {
                     let pk = vimp_proto::identity::sign_bytes(k, b"").0;
@@ -701,6 +728,16 @@ fn main() {
     let mut buf = [0u8; 1500];
     loop {
         match sock.recv_from(&mut buf) {
+            // The introducer's datagrams (VR...): our room's state, and players to punch toward.
+            Ok((n, from)) if introducer.as_ref().is_some_and(|l| l.introducer == from) && vimp_proto::rendezvous::is_rdv(&buf[..n]) => {
+                let (punches, line) = introducer.as_mut().unwrap().on_packet(&buf[..n]);
+                for (to, b) in punches {
+                    let _ = sock.send_to(&b, to);
+                }
+                if let Some(l) = line {
+                    log(&l);
+                }
+            }
             Ok((n, from)) => {
                 pkts_in += 1;
                 core.on_datagram(from, &buf[..n], ms());
@@ -766,6 +803,12 @@ fn main() {
             handle_out(s, &mut core);
         }
         let now = Instant::now();
+        if let Some(l) = introducer.as_mut() {
+            let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            if let Some(b) = l.poll(now, unix) {
+                let _ = sock.send_to(&b, l.introducer);
+            }
+        }
         if let Some(m) = master.as_mut() {
             let line = m.poll(now, || vimp_server::master::Heartbeat {
                 name: server_name.clone(),

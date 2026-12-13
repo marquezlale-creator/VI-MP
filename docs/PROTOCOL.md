@@ -405,3 +405,11 @@ be claimed by anyone who only saw a HELLO. Give admin rights to `identifier.vimp
 challenge to them in real time (that would need a key infrastructure). Ed25519 in the game is Orson Peters'
 (third_party/ed25519, zlib), on the server ed25519-dalek; both are checked against RFC 8032 and against each other.
 
+
+## Meeting through an introducer (`VR` datagrams)
+
+Outside the game protocol: datagrams starting `VR` (not `VM`) go between a server or a player and an introducer,
+and one kind (PUNCH) from the server to a player, who ignores it. `proto/src/rendezvous.rs` has the layouts:
+REGISTER (server: key, time, Ed25519 signature of `vimp-rdv-v1` and the time), REGISTERED (room, the address seen),
+LOOKUP (player: room), INTRO (found, address) and PUNCH. Addresses are a family byte (4 or 6), the address and the
+port, little-endian. Use: docs/INTRODUCER.md.
