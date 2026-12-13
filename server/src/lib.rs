@@ -25,6 +25,7 @@ pub mod ratelimit;
 pub mod resources;
 pub mod script;
 pub mod sync;
+pub mod upnp;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;

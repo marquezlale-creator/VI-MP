@@ -118,6 +118,11 @@ from where you stand. Start the game; the badge in the corner turns green and th
 The host runs `vimp-server --bind 0.0.0.0:7788` and opens UDP 7788 in their firewall; every player sets
 `server=<host ip>:7788` in `vimp.ini`.
 
+Behind a home router, `set sv_upnp 1` in `server.cfg` (or the convar `sv_upnp` = `1` in the window's Host server
+screen) asks the router to forward the port itself (UPnP) and renews it every 50 minutes; the server window says the
+address players reach, or that the router's own outside address is shared (double NAT, CGNAT) and a forward there
+cannot help. The router must have UPnP on.
+
 To run it on a server or a hosting panel instead, see [`examples/`](examples/) (Pterodactyl so far).
 
 ## Event limits

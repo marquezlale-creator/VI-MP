@@ -39,7 +39,7 @@ fn usage() -> ! {
          sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_death_messages, vimp_password_plain, vimp_crowd_near, vimp_client_logs and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
-         (sv_masterUrl changes where to).
+         (sv_masterUrl changes where to). sv_upnp 1: the home router forwards the port (UPnP).
          Console: start/stop/restart/ensure <resource>, refresh (set vimp_autoreload 1 in the cfg to
          restart a resource when its files change), say <text>, quit, kick <id> [reason], ban <id|identifier>
          [minutes] [reason], unban <identifier|#n>, banlist (bans.json beside the cfg), the ACE commands and
@@ -54,6 +54,8 @@ struct Opts {
     resources: Option<String>,
     /// The masterlist's URL, when sv_master 1 publishes the server.
     master: Option<String>,
+    /// sv_upnp 1: forward the port on the home router (`vimp_server::upnp`).
+    upnp: bool,
 }
 
 fn parse_spawn(s: &str) -> Option<[f32; 4]> {
@@ -65,7 +67,7 @@ fn parse_spawn(s: &str) -> Option<[f32; 4]> {
 }
 
 fn config() -> (String, Config, Opts) {
-    let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None };
+    let mut o = Opts { cfg_path: None, cfg: None, resources: None, master: None, upnp: false };
     let mut bind: Option<String> = None;
     let mut c = Config::default();
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
@@ -222,6 +224,11 @@ fn config() -> (String, Config, Opts) {
                     }
                     None | Some("") | Some("0") | Some("false") => {}
                     Some(v) => log(&format!("server.cfg: sv_master {v} is not 0 or 1: not publishing")),
+                }
+                match cfg.var("sv_upnp").map(str::trim) {
+                    Some("1") | Some("true") | Some("on") => o.upnp = true,
+                    None | Some("") | Some("0") | Some("false") | Some("off") => {}
+                    Some(v) => log(&format!("server.cfg: sv_upnp {v} is not 0 or 1: no port forwarding")),
                 }
                 if o.resources.is_none() {
                     o.resources = cfg.var("vimp_resources").filter(|r| !r.trim().is_empty()).map(str::to_string);
@@ -611,6 +618,16 @@ fn main() {
             None
         }
     };
+    // sv_upnp 1: the home router forwards the port to us (a thread of its own; its lines come to the console).
+    let (upnp_tx, upnp_rx) = std::sync::mpsc::channel::<String>();
+    if opts.upnp {
+        if bind.starts_with("127.") || bind.starts_with("localhost") {
+            log(&format!("upnp: sv_upnp 1, but the server listens on {bind} only: bind 0.0.0.0 for players elsewhere"));
+        } else {
+            log(&format!("upnp: asking the router to forward port {port}..."));
+            vimp_server::upnp::spawn(port, upnp_tx);
+        }
+    }
     // The console: lines typed into the server's window run as commands (RegisterCommand, source 0).
     let (con_tx, con_rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -737,6 +754,9 @@ fn main() {
             }
         }
         for line in core.log.drain(..) {
+            log(&line);
+        }
+        while let Ok(line) = upnp_rx.try_recv() {
             log(&line);
         }
         if now >= next_stats {
