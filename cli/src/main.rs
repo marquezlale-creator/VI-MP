@@ -1643,6 +1643,46 @@ fn main() -> ExitCode {
         "install" => cmd_install(&ctx, &mut a),
         "remove" | "uninstall" => cmd_remove(&ctx, &mut a),
         "status" => cmd_status(&ctx, &mut a),
+        // For the project's owners: a release key pair (update.rs RELEASE_KEY), and signing SHA256SUMS.txt with it.
+        "release-key" => {
+            a.done();
+            let mut seed = [0u8; 32];
+            let file = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed));
+            if file.is_err() {
+                // Windows: two random keys of the standard library's hasher make 32 unpredictable bytes.
+                use std::hash::{BuildHasher, RandomState};
+                for (i, c) in seed.chunks_mut(8).enumerate() {
+                    c.copy_from_slice(&RandomState::new().hash_one((i, std::time::SystemTime::now())).to_le_bytes());
+                }
+            }
+            let (pk, _) = vimp_proto::identity::sign_bytes(&seed, b"");
+            let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+            println!("secret (the RELEASE_SIGNING_KEY secret; keep it nowhere else): {}", hex(&seed));
+            println!("public (RELEASE_KEY in cli/src/update.rs):                       {}", hex(&pk));
+            ExitCode::SUCCESS
+        }
+        "sign-file" => {
+            let Some(file) = a.next() else { return fail("usage: vimp sign-file <file>   (the key in RELEASE_SIGNING_KEY)") };
+            a.done();
+            let Some(seed) = std::env::var("RELEASE_SIGNING_KEY").ok().and_then(|k| update::unhex32(&k)) else {
+                return fail("RELEASE_SIGNING_KEY is not 64 hex digits");
+            };
+            let bytes = match std::fs::read(&file) {
+                Ok(b) => b,
+                Err(e) => return fail(format!("{file}: {e}")),
+            };
+            let (pk, sig) = vimp_proto::identity::sign_bytes(&seed, &bytes);
+            let hex: String = sig.iter().map(|x| format!("{x:02x}")).collect();
+            if let Err(e) = std::fs::write(format!("{file}.sig"), format!("{hex}\n")) {
+                return fail(e.to_string());
+            }
+            let pkh: String = pk.iter().map(|x| format!("{x:02x}")).collect();
+            if !update::RELEASE_KEY.is_empty() && update::RELEASE_KEY != pkh {
+                return fail("RELEASE_SIGNING_KEY is not the key whose public half is RELEASE_KEY");
+            }
+            println!("signed {file} ({file}.sig), public key {pkh}");
+            ExitCode::SUCCESS
+        }
         // A join code for an address (and the address of a code): what a host reads out to friends.
         "code" => {
             let Some(x) = a.next() else { return fail("usage: vimp code <ip[:port]> | <code>") };

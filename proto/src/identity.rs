@@ -34,6 +34,18 @@ pub fn verify(pk: &[u8; 32], salt: &[u8; 16], sig: &[u8; 64]) -> bool {
     k.verify(&message(salt), &Signature::from_bytes(sig)).is_ok()
 }
 
+/// Whether `sig` is `pk`'s signature of `msg` (any bytes: a release's SHA256SUMS.txt).
+pub fn verify_bytes(pk: &[u8; 32], msg: &[u8], sig: &[u8; 64]) -> bool {
+    let Ok(k) = VerifyingKey::from_bytes(pk) else { return false };
+    k.verify(msg, &Signature::from_bytes(sig)).is_ok()
+}
+
+/// The signature of `msg` by the key made from `seed`, and its public key.
+pub fn sign_bytes(seed: &[u8; 32], msg: &[u8]) -> ([u8; 32], [u8; 64]) {
+    let k = SigningKey::from_bytes(seed);
+    (k.verifying_key().to_bytes(), k.sign(msg).to_bytes())
+}
+
 /// What goes after `vimpkey:`.
 pub fn key_id(pk: &[u8; 32]) -> String {
     let mut m = b"vimp-key:".to_vec();

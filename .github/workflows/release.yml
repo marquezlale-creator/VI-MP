@@ -28,6 +28,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # The release key's secret half (`vimp release-key`): when set, SHA256SUMS.txt is signed and the updater of a
+  # vimp whose RELEASE_KEY (cli/src/update.rs) is set installs only signed releases. Empty: not signed.
+  RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
   # ACDevkit/vicehook, branch larp-support; third_party/vicehook-patches is applied on top.
   VICEHOOK_REPO: https://github.com/ACDevkit/vicehook
   VICEHOOK_COMMIT: a204bbbc2bf056a11dd3f5813e0d8736288297d9
@@ -153,6 +156,12 @@ jobs:
         if: steps.ver.outputs.skip != 'true'
         run: ./tools/package-release.ps1 -Version '${{ steps.ver.outputs.version }}' -ViceHook $env:VICEHOOK_DIR -Out dist
 
+      - name: Sign SHA256SUMS.txt (skipped unless the RELEASE_SIGNING_KEY secret is set)
+        if: steps.ver.outputs.skip != 'true' && env.RELEASE_SIGNING_KEY != ''
+        run: |
+          ./target/release/vimp.exe sign-file dist/SHA256SUMS.txt
+          if ($LASTEXITCODE) { throw 'signing SHA256SUMS.txt failed' }
+
       - name: Attest build provenance
         if: steps.ver.outputs.skip != 'true'
         uses: actions/attest-build-provenance@v2
@@ -198,11 +207,13 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag already exists: replacing its zip and SHA256SUMS.txt only."
-            gh release upload $tag $zip $sumsFile --clobber
+            $extra = @(); if (Test-Path "$sumsFile.sig") { $extra += "$sumsFile.sig" }
+            gh release upload $tag $zip $sumsFile @extra --clobber
           } else {
             $flags = @('--title', "VI:MP v$ver", '--notes-file', $notes)
             if ('${{ github.ref_type }}' -eq 'tag') { $flags += '--verify-tag' } else { $flags += @('--target', '${{ github.sha }}') }
             if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { $flags += @('--prerelease', '--latest=false') } else { $flags += '--latest' }
-            gh release create $tag $zip $sumsFile @flags
+            $files = @($zip, $sumsFile); if (Test-Path "$sumsFile.sig") { $files += "$sumsFile.sig" }
+            gh release create $tag @files @flags
           }
           if ($LASTEXITCODE) { throw 'publishing the release failed' }

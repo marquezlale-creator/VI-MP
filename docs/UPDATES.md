@@ -75,3 +75,20 @@ vimp update
 asset with `name`, `size`, `digest` (`sha256:...`) and a `browser_download_url` (`file:///...` works, and so does
 any host: only while `VIMP_UPDATE_URL` is set). It may also list a `SHA256SUMS.txt` asset. Without a SHA-256 the
 update is refused, in a test too.
+
+## Signed releases (ready, off until the owners turn it on)
+
+GitHub's digest and `SHA256SUMS.txt` show a download is the file the release lists, but anyone who can publish a
+release in the repository can list any file. A release key closes that (the idea comes from sixm's signed update
+manifest):
+
+1. `vimp release-key` prints a pair: the secret half goes into the repository secret `RELEASE_SIGNING_KEY` and
+   nowhere else; the public half into `RELEASE_KEY` in `cli/src/update.rs`.
+2. With the secret set, `release.yml` signs `SHA256SUMS.txt` (`vimp sign-file`) and publishes
+   `SHA256SUMS.txt.sig` beside it.
+3. A `vimp.exe` built with `RELEASE_KEY` set installs an update only if `SHA256SUMS.txt` carries that key's Ed25519
+   signature; one without the signature, or with another, is refused before anything is downloaded.
+
+While `RELEASE_KEY` is empty nothing changes. Turn it on with a release that already carries the key, so the
+versions after it check.
+

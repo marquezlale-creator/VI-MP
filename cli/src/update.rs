@@ -291,8 +291,9 @@ pub struct Release {
     pub size: u64,
     /// Lowercase hex, when GitHub gives it.
     pub sha256: Option<String>,
-    /// The release's SHA256SUMS.txt (tools/package-release.ps1), when it has one.
+    /// The release's SHA256SUMS.txt (tools/package-release.ps1), when it has one, and its signature (SIG).
     pub sums_url: Option<String>,
+    pub sig_url: Option<String>,
     /// A GitHub pre-release (the beta channel's).
     pub prerelease: bool,
 }
@@ -353,7 +354,13 @@ fn release_of(j: &Json) -> Result<Release, String> {
         .find(|a| a.str("name").is_some_and(|n| n.eq_ignore_ascii_case(SUMS)))
         .and_then(|a| a.str("browser_download_url"))
         .map(str::to_string);
+    let sig_url = assets
+        .iter()
+        .find(|a| a.str("name").is_some_and(|n| n.eq_ignore_ascii_case(SIG)))
+        .and_then(|a| a.str("browser_download_url"))
+        .map(str::to_string);
     Ok(Release {
+        sig_url,
         page: j.str("html_url").unwrap_or_default().to_string(),
         notes: j.str("body").unwrap_or_default().to_string(),
         asset: zip.str("name").unwrap_or_default().to_string(),
@@ -368,6 +375,47 @@ fn release_of(j: &Json) -> Result<Release, String> {
 
 /// The checksum list a release carries beside its zip.
 pub const SUMS: &str = "SHA256SUMS.txt";
+/// The release asset holding the Ed25519 signature of SHA256SUMS.txt (128 hex digits), by the project's release key.
+pub const SIG: &str = "SHA256SUMS.txt.sig";
+/// The project's release key (its public half, 64 hex digits). While it is empty, releases are checked as before
+/// (GitHub's digest and SHA256SUMS.txt); once the owners set it (and the RELEASE_SIGNING_KEY secret, release.yml),
+/// an update installs only if SHA256SUMS.txt carries its signature: a release made by someone who got into the
+/// repository but not the key is refused. `vimp release-key` makes a pair. (The idea comes from sixm's signed
+/// update manifest.)
+pub const RELEASE_KEY: &str = "";
+
+/// The release key as bytes, when it is set.
+pub fn release_key() -> Option<[u8; 32]> {
+    unhex32(RELEASE_KEY)
+}
+
+pub fn unhex32(s: &str) -> Option<[u8; 32]> {
+    let s = s.trim();
+    if s.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// With a release key: SHA256SUMS.txt must be there and carry its signature. Without one: nothing to check.
+pub fn check_signature(key: Option<[u8; 32]>, sums: Option<&str>, sig: Option<&str>) -> Result<(), String> {
+    let Some(key) = key else { return Ok(()) };
+    let sums = sums.ok_or_else(|| format!("the release has no {SUMS}, and this vimp checks releases' signatures: not installed"))?;
+    let sig = sig.map(str::trim).unwrap_or_default();
+    let bytes: Option<[u8; 64]> = (sig.len() == 128)
+        .then(|| (0..64).map(|i| u8::from_str_radix(&sig[2 * i..2 * i + 2], 16).ok()).collect::<Option<Vec<u8>>>())
+        .flatten()
+        .and_then(|v| v.try_into().ok());
+    match bytes {
+        Some(s) if vimp_proto::identity::verify_bytes(&key, sums.as_bytes(), &s) => Ok(()),
+        Some(_) => Err(format!("{SUMS} is not signed by VI:MP's release key: not installed")),
+        None => Err(format!("the release has no valid {SIG}, and this vimp checks releases' signatures: not installed")),
+    }
+}
 
 fn is_hex64(h: &str) -> bool {
     h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())
@@ -484,6 +532,19 @@ fn work_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join("vimp-update").join(tag)
 }
 
+/// A small file of the release (64 KB at most), if it has one.
+fn fetch_small(url: Option<&str>, what: &str) -> Result<Option<String>, String> {
+    let Some(url) = url else { return Ok(None) };
+    if !trusted_url(url, test_mode()) {
+        return Err(format!("{what} is not on {REPO}'s releases ({url}): not installed"));
+    }
+    let out = curl(url).args(["--max-time", "30", "--max-filesize", "65536"]).output().map_err(|e| format!("cannot run curl.exe: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("cannot download {what}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
 /// The release's SHA256SUMS.txt, if it has one (1 MB at most).
 fn fetch_sums(rel: &Release) -> Result<Option<String>, String> {
     let Some(url) = &rel.sums_url else { return Ok(None) };
@@ -507,6 +568,10 @@ pub fn download(rel: &Release, mut progress: impl FnMut(u64, u64)) -> Result<Pat
         return Err(format!("{} is not on {REPO}'s releases ({}): not installed", rel.asset, rel.url));
     }
     let sums = fetch_sums(rel)?;
+    if let Some(key) = release_key() {
+        let sig = fetch_small(rel.sig_url.as_deref(), SIG)?;
+        check_signature(Some(key), sums.as_deref(), sig.as_deref())?;
+    }
     let want = expected_sha256(rel.sha256.as_deref(), sums.as_deref(), &rel.asset)?;
     let dir = work_dir(&rel.tag);
     let _ = std::fs::remove_dir_all(&dir);
@@ -877,6 +942,23 @@ pub fn update(rel: &Release, to: &Path, mut step: impl FnMut(&str), progress: im
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_a_release_key_only_signed_sums_install() {
+        let seed = [3u8; 32];
+        let sums = "abc  VI-MP-v1-windows-x64.zip\n";
+        let (pk, sig) = vimp_proto::identity::sign_bytes(&seed, sums.as_bytes());
+        let hex: String = sig.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(check_signature(None, None, None), Ok(()), "no key set: as before");
+        assert_eq!(check_signature(Some(pk), Some(sums), Some(&hex)), Ok(()));
+        assert!(check_signature(Some(pk), Some("abd  VI-MP-v1-windows-x64.zip\n"), Some(&hex)).is_err(), "changed sums");
+        assert!(check_signature(Some(pk), Some(sums), None).is_err(), "no signature");
+        assert!(check_signature(Some(pk), None, Some(&hex)).is_err(), "no sums");
+        assert!(check_signature(Some(pk), Some(sums), Some("zz")).is_err());
+        assert_eq!(unhex32(&"ab".repeat(32)), Some([0xab; 32]));
+        assert_eq!(unhex32("abc"), None);
+        assert!(release_key().is_none() || RELEASE_KEY.len() == 64);
+    }
 
     #[test]
     fn versions() {
