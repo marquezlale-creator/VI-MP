@@ -93,6 +93,7 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 | The server list shows description, tags, game type, uptime, PvP rule; `vimp servers --best` | `proto`, `cli/src/main.rs` |
 | `vimp play --wait` / `vimp status` say the game's state (connected, refused and why) | `client/status.h`, `cli/src/gamestatus.rs` |
 | `vimp` warns when the game is not build 1.0.2.1 | `cli/src/runtime.rs` |
+| `conn_lost_retry=1`: join the server again with backoff instead of staying out (idea from Kerosene) | `client/netlost.h` |
 | A hardened systemd service for Linux hosts | `examples/systemd/` |
 
 ## Not done, and why
@@ -114,6 +115,5 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    owners and a change to the masterlist service.
 5. **Server-made entities** (`CreateVehicle` on the server; gecko-vimp, SixM): a game has to make them on the
    server's word, which needs client work tested in the game.
-6. **Client gameplay** that only the game can test: a shared wanted level, a revive/downed state, reconnecting with
-   backoff instead of closing, races, Discord Rich Presence (needs a registered Discord application) and language
+6. **Client gameplay** that only the game can test: a shared wanted level, a revive/downed state, races, Discord Rich Presence (needs a registered Discord application) and language
    packs for the launcher.
