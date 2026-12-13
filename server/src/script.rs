@@ -71,6 +71,8 @@ pub struct PlayerInfo {
     pub pos: Option<[f32; 3]>,
     pub endpoint: String,
     pub license: Option<String>,
+    /// What goes after `vimpkey:` (its signed key), set after it joined.
+    pub key: Option<String>,
 }
 
 struct Connecting {
@@ -663,6 +665,11 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "player_key",
+            lua.create_function(move |_, id: u16| Ok(h.lock().unwrap().who(id).and_then(|p| p.key.clone())))?,
+        )?;
+        let h = host.clone();
+        t.set(
             "drop_player",
             lua.create_function(move |_, (id, reason): (u16, String)| {
                 h.lock().unwrap().out.push(Out::Drop { id, reason });
@@ -915,6 +922,9 @@ impl Runtime {
             if let Some(l) = &p.license {
                 v.push(format!("identifier.license:{l}"));
             }
+            if let Some(k) = &p.key {
+                v.push(format!("identifier.vimpkey:{k}"));
+            }
         }
         v
     }
@@ -1003,7 +1013,7 @@ impl Runtime {
     pub fn player_connecting(&mut self, id: u16, name: &str, endpoint: &str, license: Option<&str>) {
         {
             let mut h = self.host.lock().unwrap();
-            let info = PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) };
+            let info = PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string), key: None };
             h.connecting.insert(id, Connecting { info, deferrals: Deferrals::default(), ran: false });
             h.cancel.push(false);
         }
@@ -1033,7 +1043,7 @@ impl Runtime {
             .lock()
             .unwrap()
             .players
-            .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string) });
+            .insert(id, PlayerInfo { name: name.to_string(), pos: None, endpoint: endpoint.to_string(), license: license.map(str::to_string), key: None });
         // FiveM: playerJoining, source the new id, argument the old (temporary) one.
         Self::dispatch(&self.host, &self.vms, "playerJoining", &luaval_args(&old.unwrap_or(id).to_string()), Some(id), false, None);
     }
@@ -1085,6 +1095,13 @@ impl Runtime {
     /// the player for scripts (`pvpPassive`, `pvpTeam`).
     pub fn set_player_state(&mut self, id: u16, key: &str, value: Vec<u8>) {
         Self::set_state(&self.host, &self.vms, &format!("player:{id}"), key, value, true);
+    }
+
+    /// A player's signed key (`vimpkey:`), once it joined: its identifiers and ACE principals have it.
+    pub fn set_player_key(&mut self, id: u16, key: Option<String>) {
+        if let Some(p) = self.host.lock().unwrap().players.get_mut(&id) {
+            p.key = key;
+        }
     }
 
     /// FiveM: playerEnteredScope / playerLeftScope (the player that entered or left, then who they are scoped for).
@@ -1854,6 +1871,21 @@ mod tests {
         rt.net_event(1, "ask", &luaval_args(""));
         let p = prints(&mut rt);
         assert!(p.iter().any(|l| l.contains("owners 3 -1 -1 types 1 2 0")), "{p:#?}");
+    }
+
+    #[test]
+    fn a_signed_key_is_an_identifier_and_an_ace_principal() {
+        let root = tmp("vimpkey");
+        let r = res(&root, "ids", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "RegisterNetEvent('ids', function() print('ids ' .. table.concat(GetPlayerIdentifiers(source), ' ') .. ' admin ' .. tostring(IsPlayerAceAllowed(source, 'command.ban'))) end)\n")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        rt.player_joined(4, "Ana", "10.0.0.4:1", Some("aa"));
+        rt.set_player_key(4, Some("0123456789abcdef0123456789abcdef01234567".into()));
+        assert!(rt.command("add_ace identifier.vimpkey:0123456789abcdef0123456789abcdef01234567 command.ban allow", 0));
+        prints(&mut rt);
+        rt.net_event(4, "ids", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("vimpkey:0123456789abcdef0123456789abcdef01234567") && l.contains("admin true")), "{p:#?}");
     }
 
     #[test]

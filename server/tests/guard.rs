@@ -495,3 +495,51 @@ fn impossible_jumps_are_logged_not_refused() {
     mv(&mut core, 5, 5100, 7000.07);
     assert_eq!(core.jumps, 1);
 }
+
+#[test]
+fn a_signed_key_gives_a_vimpkey_identifier_nobody_can_replay() {
+    use vimp_proto::client::Client;
+    let seed = [7u8; 32];
+    let join = |core: &mut Core, at: SocketAddr, c: &mut Client, start: u64| {
+        let mut now = start;
+        while c.id.is_none() && c.refused.is_none() && now < start + 20_000 {
+            for d in c.tick(now) {
+                core.on_datagram(at, &d, now);
+            }
+            for (to, d) in core.take_out() {
+                if to == at {
+                    c.on_datagram(&d, now);
+                }
+            }
+            now += 100;
+        }
+    };
+    let mut core = Core::new(Config::default());
+    let mut ana = Client::new("Ana");
+    ana.identity = Some(seed);
+    join(&mut core, from(60, 1), &mut ana, 0);
+    let id = ana.id.expect("in");
+    let (pk, _) = vimp_proto::identity::sign(&seed, &[0; 16]);
+    let want = vimp_proto::identity::key_id(&pk);
+    assert_eq!(core.player_key(id), Some(want.as_str()));
+    // A client with no key: no identifier, as before.
+    let mut bob = Client::new("Bob");
+    join(&mut core, from(61, 1), &mut bob, 0);
+    assert_eq!(core.player_key(bob.id.unwrap()), None);
+    // Someone who saw Ana's block (signed for her salt) puts it in their own HELLO: it is no good for theirs.
+    let (pk, sig) = vimp_proto::identity::sign(&seed, &[9; 16]);
+    let hello = |field: &[u8]| {
+        let mut h = Msg::hello_with_flags("Eve", "", field, 77, vimp_proto::HF_CHALLENGE);
+        h.extend(vimp_proto::identity::block(&pk, &sig));
+        h
+    };
+    core.on_datagram(from(62, 1), &hello(&[]), 100);
+    let (salt, _) = core.take_out().iter().find_map(|o| vimp_proto::read_challenge(&o.1)).unwrap();
+    let proof = vimp_proto::proof_field(&vimp_proto::password_proof(&salt, ""));
+    core.on_datagram(from(62, 1), &hello(&proof), 200);
+    let eve = core.take_out().iter().find_map(|o| match Msg::decode(&o.1) {
+        Some(Msg::Welcome { id, .. }) => Some(id),
+        _ => None,
+    });
+    assert_eq!(core.player_key(eve.expect("Eve is in")), None, "but not as Ana's key");
+}

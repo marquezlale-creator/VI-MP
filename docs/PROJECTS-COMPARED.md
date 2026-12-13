@@ -98,19 +98,16 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 
 ## Not done, and why
 
-1. **Identity by signature** (sixm, Sawgrass). Today HELLO carries the install key in clear, so the owner of any
-   server can replay it elsewhere as that player's `license:` (and its ACE rights). A real fix needs a secret that
-   never leaves the game (an Ed25519 key per install, the server's challenge signed), and so the `license:` value
-   changes for every player: ESX/QBCore data keyed by license would be orphaned unless servers migrate (for example,
-   trust on first use: bind each old license to the new key the first time it is seen, which an attacker who stole a
-   key and arrives first could abuse). A malicious server could also relay another server's challenge in real time.
-   This is a decision for the project's owners (how and when to migrate identities), not a change to make silently;
-   the stateless CHALLENGE added here is the base it would sign.
+1. **Replacing `license:`** with the signed key. Done instead: an added identifier, `vimpkey:`, proved with an
+   Ed25519 signature of the server's challenge (`docs/PROTOCOL.md`). Making `license:` itself come from the key would
+   orphan every server's data kept under the old values; when and how to migrate is the owners' call. A server the
+   player is connected to can still relay another server's challenge in real time (it would take a key
+   infrastructure to stop).
 2. **Shared traffic and pedestrians** (ReVIved-MP, sixm, gecko-vimp, GotTwoApples): one player's game drives the
    NPCs near a group. VI:MP decided on a world with players only (FIVEM-COMPAT decision 3); this is a product choice
    and a large client feature that needs testing in the game.
-3. **NAT punching, invite codes, a relay** (sixm, gecko-vimp, Kerosene, Menyoo): they need a public service to meet
-   at, which this repository does not run.
+3. **NAT punching and a relay** (sixm, gecko-vimp, Kerosene, Menyoo): they need a public service to meet at, which
+   this repository does not run. Done instead: join codes (an address as 10 characters, `vimp code`) and UPnP.
 4. **Signed updates and signed masterlist heartbeats** (sixm, gecko-vimp): they need a release key kept by the
    owners and a change to the masterlist service.
 5. **Server-made entities** (`CreateVehicle` on the server; gecko-vimp, SixM): a game has to make them on the

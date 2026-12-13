@@ -9,8 +9,14 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 cd "$root"
 fail=0
-for t in follow interp netlost anim jitter pending logup aim arm outfit combat sha256 filecache status; do
-    "$cxx" -std=c++20 -O1 -Wall -Iclient "client/${t}_test.cpp" -o "$out/$t"
+# The player's key's test links third_party/ed25519 (C).
+cc="${CC:-cc}"
+for f in fe ge keypair sc sha512 sign verify; do "$cc" -O2 -c -Ithird_party/ed25519 "third_party/ed25519/$f.c" -o "$out/ed_$f.o"; done
+for t in follow interp netlost anim jitter pending logup aim arm outfit combat sha256 filecache status identity; do
+    extra=""
+    [ "$t" = identity ] && extra="-Ithird_party/ed25519 $out/ed_*.o"
+    # shellcheck disable=SC2086
+    "$cxx" -std=c++20 -O1 -Wall -Iclient "client/${t}_test.cpp" $extra -o "$out/$t"
     if "$out/$t" > "$out/$t.log" 2>&1 && ! grep -q '^FAIL' "$out/$t.log"; then
         echo "ok   ${t}_test"
     else

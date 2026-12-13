@@ -180,6 +180,9 @@ A server answers anyone on the internet, and UDP's source address can be forged.
   looking at the password ("too many wrong passwords: wait N s").
 - **MOVE** (a position): at most 60 a second per entity (the game sends 20), 120 at once; more, and positions
   farther than 100 km from the map's origin, are dropped, since each is relayed to everyone near.
+- **A key nobody can replay**: besides `license:` (made from a key the game sends in clear), each player has
+  `vimpkey:`, proved with an Ed25519 signature of the server's challenge; the secret never leaves the game. Give admin
+  rights to `identifier.vimpkey:...` (`docs/PROTOCOL.md`).
 - **Impossible jumps** of a player's own position (over 250 m/s and 50 m, outside 3 s after joining or a respawn)
   are counted and logged, once a minute per player, not refused: a script's teleport looks the same.
 - **A game that pings but never acks** the reliable lane is put out ("network overflow") once 65 536 items wait for

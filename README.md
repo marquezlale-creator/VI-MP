@@ -154,7 +154,7 @@ in the chat with a slash. Give it in `server.cfg`:
 ```
 add_ace group.admin command.kick allow
 add_ace group.admin command.ban allow
-add_principal identifier.license:<their license> group.admin
+add_principal identifier.vimpkey:<their key> group.admin   # or identifier.license:<their license>
 ```
 
 The default resource `admin` (docs/RESOURCES.md) adds `/players`, `/tp <id|name>`, `/bring <id|name>` and

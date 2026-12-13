@@ -101,10 +101,16 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 set(OPUS_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
 add_subdirectory("${OPUS_DIR}" opus EXCLUDE_FROM_ALL)
 
+# Orson Peters' ed25519 (third_party/ed25519, zlib): the player's key (identity.h).
+set(ED25519_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third_party/ed25519")
+add_library(ed25519 STATIC "${ED25519_DIR}/fe.c" "${ED25519_DIR}/ge.c" "${ED25519_DIR}/keypair.c" "${ED25519_DIR}/sc.c"
+            "${ED25519_DIR}/sha512.c" "${ED25519_DIR}/sign.c" "${ED25519_DIR}/verify.c")
+target_include_directories(ed25519 PUBLIC "${ED25519_DIR}")
+
 add_library(vimp SHARED vimp.cpp scripts.cpp script_sandbox.cpp nui.cpp native_prompts.cpp voice.cpp ui_fonts.rc
             "${CMAKE_CURRENT_BINARY_DIR}/gen/version.rc")
 target_include_directories(vimp PRIVATE "${VICEHOOK_DIR}/sdk/inc" "${CMAKE_CURRENT_BINARY_DIR}/gen")
-target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm bcrypt)
+target_link_libraries(vimp PRIVATE "${VICEHOOK_LIB}" ws2_32 lua54 opus winmm bcrypt ed25519)
 target_compile_options(vimp PRIVATE /W4 /EHsc /utf-8)
 target_compile_definitions(vimp PRIVATE VIMP_VERSION_STR="${VIMP_VERSION}")
 set_target_properties(vimp PROPERTIES SUFFIX ".asi")
@@ -141,6 +147,11 @@ target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 # logup_test: our log cut into pieces of whole lines and sent within the rate (logup.h), no game.
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)
+
+# identity_test: the player's key and its signature (identity.h, third_party/ed25519) against the server's, no game.
+add_executable(identity_test identity_test.cpp)
+target_link_libraries(identity_test PRIVATE ed25519)
+target_compile_options(identity_test PRIVATE /W4 /EHsc /utf-8)
 
 # status_test: the game's state for the launcher (status.h), no game.
 add_executable(status_test status_test.cpp)

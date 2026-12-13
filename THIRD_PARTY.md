@@ -12,6 +12,7 @@ the following.
 | GLM (OpenGL Mathematics), Copyright (c) 2005 G-Truc Creation, from https://github.com/citizenfx/glm | `third_party/cfxlua/libs/glm` | MIT or The Happy Bunny License (`third_party/cfxlua/libs/glm/copying.txt`) | Headers only, unchanged. |
 | mlua-sys 0.14.0, Aleksandr Orlenko, https://github.com/mlua-rs/mlua | `third_party/mlua-sys` | MIT | Changed: builds CfxLua instead of the Lua of `lua-src` (`build/find_vendored.rs`), and the Lua 5.4 type numbers are CfxLua's (`src/lua54/lua.rs`). |
 | Barlow and Barlow Condensed, Copyright 2017 The Barlow Project Authors, https://github.com/jpt/barlow | `assets/fonts`, and inside `vimp.asi` | SIL Open Font License 1.1 (`assets/fonts/OFL-Barlow.txt`, `OFL-BarlowCondensed.txt`) | Unchanged. |
+| ed25519, Copyright (c) 2015 Orson Peters, https://github.com/orlp/ed25519, commit b1f19fa | `third_party/ed25519`, and inside `vimp.asi` | zlib (`third_party/ed25519/LICENSE.txt`) | The files signing needs; unchanged (`third_party/ed25519/README.md`). |
 | Mr Dafoe, Copyright (c) 2011 Alejandro Paul (Sudtipos), Reserved Font Name "Mr Dafoe" | `assets/fonts` | SIL Open Font License 1.1 (`assets/fonts/OFL-MrDafoe.txt`) | Unchanged. |
 
 ## Used, not included
@@ -21,6 +22,7 @@ the following.
 | ViceHook (Ethan Aldrich; `larp-support` branch by ACDevkit), https://github.com/ACDevkit/vicehook | MIT | `vimp.asi` is a ViceHook plugin; build ViceHook yourself. The overlay patch in `third_party/vicehook-patches` (shows over the game when it is not in front, repaints only what changed) is applied to the ViceHook.dll we ship. |
 | mlua and its dependencies (crates.io) | MIT | The server's Lua host; fetched by cargo (`Cargo.lock`). Its `mlua-sys` is the copy in `third_party/mlua-sys`. |
 | wry and tao (Tauri Programme within The Commons Conservancy), with their dependencies (crates.io) | MIT or Apache-2.0 | The `vimp.exe` window (WebView2); fetched by cargo (`Cargo.lock`). |
+| ed25519-dalek and curve25519-dalek (the dalek-cryptography developers), crates.io | BSD-3-Clause | Checks players' signatures (`proto/src/identity.rs`); fetched by cargo. |
 | rusqlite (the rusqlite developers) and libsqlite3-sys (crates.io), with SQLite (public domain) built from source | MIT; SQLite is public domain | The resources' database (`server/src/db.rs`); fetched by cargo (`Cargo.lock`). |
 | embed-resource (nabijaczleweli) and its dependencies (crates.io) | MIT | Build tool that puts the icon into `vimp.exe`; fetched by cargo. |
 | Microsoft Edge WebView2 Runtime | Microsoft's runtime licence | Part of Windows 10 and 11; the window draws with it. Not included. |
@@ -77,6 +79,8 @@ anew for VI:MP; no code from them was copied:
 | A secret on the local NUI socket | ViceM (AGPL: idea only) | `client/nui.cpp`, `cli/src/nui.rs` |
 | PvP state in each player's state bag | ReVIved-MP | `server/src/lib.rs`, `server/src/script.rs` |
 | A database with oxmysql's surface (worker thread, limits, ATTACH refused) | SixM | `server/src/db.rs`, `prelude.lua` |
+| A signed player key (`vimpkey:`) | traidy2222/sixm, Sawgrass | `proto/src/identity.rs`, `client/identity.h` |
+| Join codes | gecko-vimp | `proto/src/joincode.rs` |
 
 ## The game
 

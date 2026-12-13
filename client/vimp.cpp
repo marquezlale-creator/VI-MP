@@ -35,6 +35,7 @@
 #include "netlost.h"
 #include "sha256.h"
 #include "status.h"
+#include "identity.h"
 #include "anim.h"
 #include "jitter.h"
 #include "ui_kit.h"
@@ -392,12 +393,27 @@ void loadInstallKey() {
     }
 }
 
+// The player's key (identity.h): made once beside license.key, never sent; each answer to a CHALLENGE carries its
+// public key and a signature, which the server turns into the identifier vimpkey:... (nobody can replay it).
+identity::Key g_identity;
+
+bool osRandom(unsigned char* p, size_t n) { return SystemFunction036(p, static_cast<ULONG>(n)) != 0; }
+
+void loadIdentity() {
+    char buf[MAX_PATH] = {};
+    DWORD got = GetEnvironmentVariableA("LOCALAPPDATA", buf, sizeof buf);
+    std::string dir = got > 0 && got < sizeof buf ? std::string(buf) + "\\VIMP\\" : g_dir;
+    CreateDirectoryA(dir.c_str(), nullptr);
+    g_identity = identity::loadOrMake(std::filesystem::path(dir + "identity.key"), osRandom);
+}
+
 void loadSettings() {
     char path[MAX_PATH] = {};
     GetModuleFileNameA(g_self, path, MAX_PATH);
     g_dir = path;
     g_dir = g_dir.substr(0, g_dir.find_last_of("\\/") + 1);
     loadInstallKey();
+    loadIdentity();
 
     char pc[64] = "player";
     DWORD n = sizeof pc;
@@ -5678,6 +5694,8 @@ void tickBody() {
         if (!g_session) g_session = newSession();
         w.put<uint64_t>(g_session);
         w.put<uint8_t>(HF_CHALLENGE);
+        if (g_haveSalt && g_identity.ok)  // our key's signature of this salt: the server's vimpkey: identifier
+            for (uint8_t x : identity::block(g_identity, g_salt)) w.put<uint8_t>(x);
         sendMsg(w);
         g_lastHello = now;
     }

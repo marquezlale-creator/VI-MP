@@ -458,6 +458,7 @@ fn handle_in(scripts: Option<&mut Scripts>, core: &mut Core) {
                 let ep = core.player_addr(id).map(|a| a.to_string()).unwrap_or_default();
                 let lic = core.player_license(id).map(str::to_string);
                 rt.player_joined_from(old, id, &name, &ep, lic.as_deref());
+                rt.set_player_key(id, core.player_key(id).map(str::to_string));
             }
             ScriptIn::Dropped { id, reason } => rt.player_dropped(id, &reason),
             ScriptIn::ScriptsReady { id } => {

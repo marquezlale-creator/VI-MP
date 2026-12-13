@@ -38,6 +38,8 @@ pub struct Client {
     /// Files asked for again, by resource: its START waits for them.
     wanted: BTreeMap<String, usize>,
     held_starts: BTreeMap<String, Vec<u8>>,
+    /// The player's key (32 random bytes; identity.rs): each answer to a CHALLENGE is signed with it.
+    pub identity: Option<[u8; 32]>,
     /// The session's REBIND token (WELCOME), and when the server was last heard.
     pub token: Option<u64>,
     last_heard: Option<u64>,
@@ -126,6 +128,7 @@ impl Client {
             challenge: None,
             password_plain: false,
             cache: None,
+            identity: None,
             wanted: BTreeMap::new(),
             held_starts: BTreeMap::new(),
             token: None,
@@ -430,7 +433,14 @@ impl Client {
                     _ => Vec::new(),
                 };
                 self.out.push(match (&self.key, self.session) {
-                    (k, s) if s != 0 => Msg::hello_with_flags(&self.name, k.as_deref().unwrap_or(""), &field, s, crate::HF_CHALLENGE),
+                    (k, s) if s != 0 => {
+                        let mut h = Msg::hello_with_flags(&self.name, k.as_deref().unwrap_or(""), &field, s, crate::HF_CHALLENGE);
+                        if let (Some(seed), Some((salt, _))) = (self.identity, self.challenge) {
+                            let (pk, sig) = crate::identity::sign(&seed, &salt);
+                            h.extend(crate::identity::block(&pk, &sig));
+                        }
+                        h
+                    }
                     (Some(k), _) => Msg::hello_with_key(&self.name, k),
                     (None, _) => Msg::Hello { version: VERSION, name: self.name.clone() }.encode(),
                 });

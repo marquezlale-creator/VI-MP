@@ -22,6 +22,7 @@ pub mod rec;
 pub mod sim;
 pub mod sha256;
 pub mod joincode;
+pub mod identity;
 mod timeline;
 pub use timeline::Timeline;
 
@@ -661,6 +662,18 @@ impl Msg {
         let at = at + 1 + *b.get(at)? as usize;
         let n = *b.get(at)? as usize;
         b.get(at + 1..at + 1 + n)
+    }
+
+    /// The identity block a HELLO carries after its flags (identity.rs): public key and signature.
+    pub fn hello_identity(b: &[u8]) -> Option<([u8; 32], [u8; 64])> {
+        Self::hello_version(b)?;
+        let at = 6 + *b.get(5)? as usize;
+        let at = at + 1 + *b.get(at)? as usize;
+        let at = at + 1 + *b.get(at)? as usize + 8 + 1;
+        if *b.get(at)? != identity::ID_ED25519 {
+            return None;
+        }
+        Some((b.get(at + 1..at + 33)?.try_into().ok()?, b.get(at + 33..at + 97)?.try_into().ok()?))
     }
 
     /// The flags a HELLO carries after its session number (0: none, an older client).

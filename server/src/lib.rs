@@ -57,9 +57,10 @@ struct Kicked {
 }
 
 /// What the ban list may know a client by, as GetPlayerIdentifiers gives them: `license:` of its
-/// install key, `vimp:<name>` and `ip:`.
-fn identifiers_of(from: SocketAddr, name: &str, license: Option<&str>) -> Vec<String> {
+/// install key, `vimpkey:` of its signed key (identity.rs), `vimp:<name>` and `ip:`.
+fn identifiers_of(from: SocketAddr, name: &str, license: Option<&str>, key: Option<&str>) -> Vec<String> {
     let mut v: Vec<String> = license.iter().map(|l| format!("license:{l}")).collect();
+    v.extend(key.map(|k| format!("vimpkey:{k}")));
     v.push(format!("vimp:{name}"));
     v.push(format!("ip:{}", from.ip()));
     v
@@ -331,6 +332,8 @@ struct Player {
     proven: bool,
     /// Secret, given in WELCOME: a REBIND with it moves this session to a new address (its router changed port).
     token: u64,
+    /// What goes after `vimpkey:`: the key it signed its CHALLENGE with (None: an older client, or no key).
+    key_id: Option<String>,
     /// The files it keeps from earlier visits (KIND_HELLO_CACHE): first 8 bytes of each SHA-256.
     cache: HashSet<u64>,
     /// Its PvP state as last told to the scripts (passive, team).
@@ -579,6 +582,8 @@ pub struct Core {
     cookie_secret: [u8; 32],
     /// Addresses that answered a CHALLENGE and are being let in: their player is marked as such.
     proven: HashSet<SocketAddr>,
+    /// And the key each signed the CHALLENGE with (identity.rs): its `vimpkey:` identifier.
+    proven_key: HashMap<SocketAddr, String>,
 }
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
@@ -675,6 +680,7 @@ impl Core {
                 s
             },
             proven: HashSet::new(),
+            proven_key: HashMap::new(),
         }
     }
 
@@ -751,7 +757,7 @@ impl Core {
             .copied()
             .filter(|&id| {
                 self.known(id).is_some_and(|(name, license, addr)| {
-                    let ids = identifiers_of(addr, name, license);
+                    let ids = identifiers_of(addr, name, license, self.players.values().find(|p| p.addr == addr).and_then(|p| p.key_id.as_deref()));
                     ban.active(now) && ids.iter().filter_map(|i| bans::clean_identifier(i)).any(|i| ban.identifiers.contains(&i))
                 })
             })
@@ -977,6 +983,11 @@ impl Core {
         self.players.get(&id).map(|p| p.addr)
     }
 
+    /// What goes after a player's `vimpkey:` (its signed key), if it has one.
+    pub fn player_key(&self, id: u16) -> Option<&str> {
+        self.players.get(&id).and_then(|p| p.key_id.as_deref())
+    }
+
     /// A player's REBIND token (for the tests).
     pub fn player_token(&self, id: u16) -> Option<u64> {
         self.players.get(&id).map(|p| p.token)
@@ -1174,8 +1185,12 @@ impl Core {
                         Some(true) => {
                             if self.proven.len() >= 4096 {
                                 self.proven.clear();
+                                self.proven_key.clear();
                             }
                             self.proven.insert(from);
+                            if let Some(k) = self.signed_key(b, from, now) {
+                                self.proven_key.insert(from, k);
+                            }
                         }
                     }
                 } else {
@@ -1225,6 +1240,9 @@ impl Core {
             {
                 if self.proof_ok(b, from, now) == Some(true) {
                     self.proven.insert(from);
+                    if let Some(k) = self.signed_key(b, from, now) {
+                        self.proven_key.insert(from, k);
+                    }
                 }
                 let mut replaced = std::mem::take(&mut self.players.get_mut(&id).unwrap().replaced);
                 replaced.extend(self.players[&id].session);
@@ -1472,7 +1490,7 @@ impl Core {
 
     /// True, and the client told, if a ban keeps it out.
     fn refuse_banned(&mut self, from: SocketAddr, name: &str, license: Option<&str>) -> bool {
-        let Some(ban) = self.bans.find(&identifiers_of(from, name, license), self.unix_time()) else { return false };
+        let Some(ban) = self.bans.find(&identifiers_of(from, name, license, self.proven_key.get(&from).map(String::as_str)), self.unix_time()) else { return false };
         let (short, full) = Self::banned_refusal(ban);
         self.log.push(format!("refused {from} ({name}): banned (#{})", ban.id));
         self.out.push((from, Msg::refuse_with_text(&short, &full)));
@@ -1563,6 +1581,7 @@ impl Core {
                 crowd: HashSet::new(),
                 crowd_sent: HashMap::new(),
                 proven: self.proven.remove(&from),
+                key_id: self.proven_key.remove(&from),
                 cache: HashSet::new(),
                 pvp_told: None,
                 rec_file: None,
@@ -1639,6 +1658,16 @@ impl Core {
         let flags = if self.cfg.locked() { vimp_proto::CH_PASSWORD } else { 0 };
         let salt = self.salt(from, now / vimp_proto::CHALLENGE_MS);
         self.out.push((from, vimp_proto::challenge(&salt, flags)));
+    }
+
+    /// The `vimpkey:` of HELLO `b` from `from`: its public key's, if it signed this or the last window's salt.
+    fn signed_key(&self, b: &[u8], from: SocketAddr, now: u64) -> Option<String> {
+        let (pk, sig) = Msg::hello_identity(b)?;
+        let w = now / vimp_proto::CHALLENGE_MS;
+        [w, w.saturating_sub(1)]
+            .iter()
+            .any(|&w| vimp_proto::identity::verify(&pk, &self.salt(from, w), &sig))
+            .then(|| vimp_proto::identity::key_id(&pk))
     }
 
     /// Whether HELLO `b` from `from` carries the proof of this or the last window's CHALLENGE, made with the server's

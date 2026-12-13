@@ -391,3 +391,17 @@ server). `vimp servers` shows the tags and a password mark, `--json` everything,
 saved server to join now: of this version, open, not full, the lowest ping and of those within 30 ms of it the
 fullest (ideas from ReVIved-MP's status query and quick join).
 
+## The player's key (`vimpkey:`)
+
+(The idea comes from sixm and Sawgrass; written for VI:MP.) A game makes an Ed25519 key once (32 random bytes in
+`%LOCALAPPDATA%\VIMP\identity.key`, beside `license.key`) and never sends it. Its HELLO answering a CHALLENGE carries,
+after the flags: u8 1, the 32-byte public key and the 64-byte signature of "vimp-identity-v1" | salt. The server checks
+it against the salt it made for that address and window, and the player gets the identifier
+`vimpkey:<40 hex digits of SHA-256("vimp-key:" | public key)>`, in `GetPlayerIdentifiers`, ACE
+(`identifier.vimpkey:...`) and bans. `license:` is unchanged, so servers keep the data they have under it; but it
+comes from a key the game sends in clear, which any server it visits could replay elsewhere, while `vimpkey:` cannot
+be claimed by anyone who only saw a HELLO. Give admin rights to `identifier.vimpkey:...` rather than
+`identifier.license:...`. What it does not stop: a server the player is connected to relaying another server's
+challenge to them in real time (that would need a key infrastructure). Ed25519 in the game is Orson Peters'
+(third_party/ed25519, zlib), on the server ed25519-dalek; both are checked against RFC 8032 and against each other.
+
