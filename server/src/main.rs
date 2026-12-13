@@ -41,7 +41,7 @@ fn usage() -> ! {
          Public list: off by default; set sv_master 1 in the cfg to send a heartbeat to the masterlist
          (sv_masterUrl changes where to). sv_upnp 1: the home router forwards the port (UPnP).
          Console: start/stop/restart/ensure <resource>, refresh (set vimp_autoreload 1 in the cfg to
-         restart a resource when its files change), say <text>, quit, kick <id> [reason], ban <id|identifier>
+         restart a resource when its files change), say <text>, resmon, quit, kick <id> [reason], ban <id|identifier>
          [minutes] [reason], unban <identifier|#n>, banlist (bans.json beside the cfg), the ACE commands and
          RegisterCommand's."
     );
@@ -661,6 +661,8 @@ fn main() {
     let mut next_tick = Instant::now() + period;
     let mut next_stats = Instant::now() + STATS_EVERY;
     let (mut pkts_in, mut pkts_out, mut bytes_out) = (0u64, 0u64, 0u64);
+    // How long each tick took (scripts, then the core), for the stats line: p50, p99 and the worst against the budget.
+    let mut tick_us: Vec<u64> = Vec::new();
     let mut buf = [0u8; 1500];
     loop {
         match sock.recv_from(&mut buf) {
@@ -697,6 +699,14 @@ fn main() {
                 }
                 log("quit");
                 std::process::exit(0);
+            }
+            // "resmon": each resource's memory and time in Lua since the last resmon.
+            if line == "resmon" {
+                match rt.as_ref() {
+                    Some(s) => s.rt.resmon().iter().for_each(|l| log(l)),
+                    None => log("resmon: no resources (start with --cfg)"),
+                }
+                continue;
             }
             // "say <text>": a chat line from the server to every player.
             if let Some(text) = line.strip_prefix("say ") {
@@ -744,6 +754,7 @@ fn main() {
             }
         }
         if now >= next_tick {
+            let tick_start = Instant::now();
             if let Some(s) = rt.as_mut() {
                 for id in core.player_ids() {
                     s.rt.set_player_pos(id, core.player_pos(id));
@@ -754,6 +765,7 @@ fn main() {
                 core.set_script_commands(s.rt.command_names());
             }
             core.step(ms());
+            tick_us.push(tick_start.elapsed().as_micros() as u64);
             next_tick += period;
             if next_tick < now {
                 next_tick = now + period;
@@ -799,6 +811,15 @@ fn main() {
                     "turned away so far: {} INFO and {} HELLO past their rate, {} HELLO while locked for wrong passwords, {} MOVE (too fast or nowhere)",
                     g.info_dropped, g.hello_dropped, g.password_locked, core.moves_dropped
                 ));
+            }
+            if !tick_us.is_empty() {
+                tick_us.sort_unstable();
+                let pct = |p: f64| tick_us[((tick_us.len() - 1) as f64 * p).round() as usize] as f64 / 1000.0;
+                let budget = period.as_secs_f64() * 1000.0;
+                let (p50, p99, max) = (pct(0.5), pct(0.99), *tick_us.last().unwrap() as f64 / 1000.0);
+                let warn = if p99 > budget * 0.7 { " (over 70 % of the budget: a heavy resource? type resmon)" } else { "" };
+                log(&format!("tick: p50 {p50:.2} ms, p99 {p99:.2} ms, worst {max:.2} ms of {budget:.0} ms{warn}"));
+                tick_us.clear();
             }
             (pkts_in, pkts_out, bytes_out) = (0, 0, 0);
             next_stats = now + STATS_EVERY;

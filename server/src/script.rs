@@ -239,11 +239,14 @@ const WATCH_STEP: u32 = 1000;
 struct Budget {
     used: Arc<AtomicU64>,
     limit: u64,
+    /// For `resmon`: microseconds spent in this resource's Lua, and calls into it.
+    spent_us: Arc<AtomicU64>,
+    calls: Arc<AtomicU64>,
 }
 
 impl Budget {
     fn tripped(&self) -> bool {
-        self.used.load(Ordering::Relaxed) > self.limit
+        self.limit > 0 && self.used.load(Ordering::Relaxed) > self.limit
     }
 }
 
@@ -256,11 +259,11 @@ fn install_watchdog(lua: &Lua, limit: u64, memory_mb: u64) -> mlua::Result<()> {
     if memory_mb > 0 {
         lua.set_memory_limit((memory_mb as usize).saturating_mul(1 << 20))?;
     }
+    let used = Arc::new(AtomicU64::new(0));
+    lua.set_app_data(Budget { used: used.clone(), limit, spent_us: Arc::default(), calls: Arc::default() });
     if limit == 0 {
         return Ok(());
     }
-    let used = Arc::new(AtomicU64::new(0));
-    lua.set_app_data(Budget { used: used.clone(), limit });
     let step = (WATCH_STEP as u64).min(limit).max(1);
     lua.set_global_hook(mlua::HookTriggers::new().every_nth_instruction(step as u32), move |_, debug| {
         let n = used.fetch_add(step, Ordering::Relaxed) + step;
@@ -279,11 +282,14 @@ fn install_watchdog(lua: &Lua, limit: u64, memory_mb: u64) -> mlua::Result<()> {
 /// Runs `f`, a call from the server into `lua`, with a fresh instruction budget; the caller's count comes back after
 /// (an export calls into another resource, which may call back).
 fn entered<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
-    let used = lua.app_data_ref::<Budget>().map(|b| b.used.clone());
-    let prev = used.as_ref().map(|u| u.swap(0, Ordering::Relaxed));
+    let budget = lua.app_data_ref::<Budget>().map(|b| b.clone());
+    let prev = budget.as_ref().map(|b| b.used.swap(0, Ordering::Relaxed));
+    let start = Instant::now();
     let r = f();
-    if let (Some(u), Some(p)) = (used, prev) {
-        u.store(p, Ordering::Relaxed);
+    if let (Some(b), Some(p)) = (budget, prev) {
+        b.used.store(p, Ordering::Relaxed);
+        b.spent_us.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+        b.calls.fetch_add(1, Ordering::Relaxed);
     }
     r
 }
@@ -1127,6 +1133,27 @@ impl Runtime {
         }
     }
 
+    /// `resmon` in the console: each resource's Lua memory, the time spent in it and the calls into it since the last
+    /// resmon (or its start), heaviest first. (The idea of a resource monitor comes from Sawgrass and FiveM's resmon.)
+    pub fn resmon(&self) -> Vec<String> {
+        let mut rows: Vec<(String, usize, u64, u64)> = Self::all_luas(&self.vms)
+            .into_iter()
+            .map(|(name, lua)| {
+                let (us, calls) = lua
+                    .app_data_ref::<Budget>()
+                    .map(|b| (b.spent_us.swap(0, Ordering::Relaxed), b.calls.swap(0, Ordering::Relaxed)))
+                    .unwrap_or((0, 0));
+                (name, lua.used_memory(), us, calls)
+            })
+            .collect();
+        rows.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        let mut out = vec![format!("{:<24} {:>10} {:>10} {:>8}", "resource", "memory", "time", "calls")];
+        for (name, mem, us, calls) in rows {
+            out.push(format!("{name:<24} {:>8.1} KB {:>7.1} ms {calls:>8}", mem as f64 / 1024.0, us as f64 / 1000.0));
+        }
+        out
+    }
+
     /// The resources' database in `path` (`vimp_sql`, beside server.cfg): `MySQL.*` and `exports.oxmysql` use it.
     pub fn set_db_path(&mut self, path: PathBuf) {
         self.host.lock().unwrap().db = Some(crate::db::Db::new(path));
@@ -1784,6 +1811,24 @@ mod tests {
         assert!(p.iter().any(|l| l.contains("[oxmysql]") && l.contains("syntax")), "an error is printed: {p:#?}");
         assert!(p.iter().any(|l| l.contains("broken gave nil")), "{p:#?}");
         assert!(p.iter().any(|l| l.contains("callback transaction false")), "{p:#?}");
+    }
+
+    #[test]
+    fn resmon_shows_each_resources_memory_and_time() {
+        let root = tmp("resmon");
+        let heavy = res(&root, "heavy", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "big = {}\nfor i = 1, 200000 do big[i] = i end\nRegisterNetEvent('work', function() local x = 0 for i = 1, 2000000 do x = x + i end end)\n")]);
+        let light = res(&root, "light", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "-- nothing\n")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&heavy).unwrap();
+        rt.start(&light).unwrap();
+        rt.net_event(1, "work", &luaval_args(""));
+        let lines = rt.resmon();
+        assert!(lines[0].starts_with("resource"), "{lines:#?}");
+        assert!(lines[1].starts_with("heavy"), "the heaviest first: {lines:#?}");
+        assert!(lines.iter().any(|l| l.starts_with("light")));
+        // The time counts since the last resmon.
+        let again = rt.resmon();
+        assert!(again[1].contains(" 0.0 ms") || again[2].contains(" 0.0 ms"), "{again:#?}");
     }
 
     #[test]
