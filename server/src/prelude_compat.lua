@@ -295,6 +295,20 @@ if IS_SERVER then
 	end
 	function NetworkGetEntityFromNetworkId(net) return tonumber(net) or 0 end
 	function NetworkGetNetworkIdFromEntity(ent) return tonumber(ent) or 0 end
+	-- Whose game drives an entity (a vehicle handed over moves with it): its player's id, -1 when the server keeps
+	-- it or there is no such entity (FiveM's answers). The idea of exposing it comes from gecko-vimp.
+	function NetworkGetEntityOwner(ent)
+		local o = host.entity_owner(tonumber(ent) or 0)
+		if o == nil or o == 0 then return -1 end
+		return o
+	end
+	NetworkGetFirstEntityOwner = NetworkGetEntityOwner
+	-- FiveM: 0 none, 1 ped, 2 vehicle, 3 object. A player's entity and other peds are peds.
+	function GetEntityType(ent)
+		local k = host.entity_kind(tonumber(ent) or 0)
+		if k == 1 or k == 3 then return 1 elseif k == 2 then return 2 end
+		return 0
+	end
 	function GetAllVehicles()
 		local r = {}
 		for _, net in ipairs(host.entity_nets()) do

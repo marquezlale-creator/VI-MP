@@ -760,6 +760,11 @@ impl Runtime {
         )?;
         let h = host.clone();
         t.set(
+            "entity_owner",
+            lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).map(|e| e.owner as i64)))?,
+        )?;
+        let h = host.clone();
+        t.set(
             "entity_kind",
             lua.create_function(move |_, net: u16| Ok(h.lock().unwrap().entities.get(net).map(|e| e.kind as i64).unwrap_or(0)))?,
         )?;
@@ -1829,6 +1834,23 @@ mod tests {
         // The time counts since the last resmon.
         let again = rt.resmon();
         assert!(again[1].contains(" 0.0 ms") || again[2].contains(" 0.0 ms"), "{again:#?}");
+    }
+
+    #[test]
+    fn scripts_know_who_drives_an_entity_and_its_type() {
+        let root = tmp("owner");
+        let r = res(&root, "own", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "RegisterNetEvent('ask', function() print(('owners %d %d %d types %d %d %d'):format(NetworkGetEntityOwner(10), NetworkGetEntityOwner(11), NetworkGetEntityOwner(99), GetEntityType(3), GetEntityType(10), GetEntityType(99))) end)\n")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        rt.sync_entities(vec![
+            EntityView { net: 3, kind: 1, owner: 3, bucket: 0, pos: None },
+            EntityView { net: 10, kind: 2, owner: 3, bucket: 0, pos: None },
+            EntityView { net: 11, kind: 2, owner: 0, bucket: 0, pos: None },
+        ]);
+        prints(&mut rt);
+        rt.net_event(1, "ask", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("owners 3 -1 -1 types 1 2 0")), "{p:#?}");
     }
 
     #[test]
