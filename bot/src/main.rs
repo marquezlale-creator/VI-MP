@@ -10,6 +10,7 @@
 //! car (activities.rs).
 
 mod activities;
+mod audit;
 
 use vimp_proto::blob;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -64,6 +65,8 @@ struct Cfg {
     /// --drops: weapons on the ground (blobs 20-24): the bots take turns dropping --gun every 15 s where they
     /// walk, and ask for any other's drop they pass within 4 m of.
     drops: bool,
+    /// --audit SECONDS: one bot that stands still and grades what the server sends it (audit.rs); exit 1 on FAIL.
+    audit: Option<u64>,
 }
 
 fn usage() -> ! {
@@ -74,6 +77,7 @@ fn usage() -> ! {
          \x20        [--degrees]   (headings in degrees, as before; radians by default, as the game reads them)\n\
          \x20        [--scripts] [--event name:hex] [--latent name:bytes[:rate]]\n\
          \x20        [--drops [--gun 0x362C337E]]   (drop a weapon every 15 s, pick up the others')\n\
+         \x20        [--audit SECONDS]   (one bot grades the server's sync: OK/WARN/FAIL, exit 1 on FAIL)\n\
          \x20        [--ghost <player name> [--delay 3] [--offset 1.5,0]]   (one bot that repeats that player)
 \n                  [--replay vimp-rec-<name>.csv [--offset 1.5,0]]   (one bot that plays a recording, in a loop)"
     );
@@ -105,6 +109,7 @@ fn cfg() -> Cfg {
         gun: 0x362C_337E,
         latents: Vec::new(),
         drops: false,
+        audit: None,
     };
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
@@ -179,6 +184,7 @@ fn cfg() -> Cfg {
                 c.scripts = true;
             }
             "--seconds" => c.seconds = Some(v.parse().unwrap_or_else(|_| usage())),
+            "--audit" => c.audit = Some(v.parse().unwrap_or_else(|_| usage())),
             "--car-model" => {
                 c.car_model = u64::from_str_radix(v.trim_start_matches("0x"), 16).unwrap_or_else(|_| usage())
             }
@@ -248,8 +254,57 @@ fn gait(vel: [f32; 3]) -> u8 {
     if speed < 0.3 { 0 } else if speed < 2.2 { 1 } else if speed < 4.5 { 2 } else { 3 }
 }
 
+/// --audit: joins, stands still for `secs` after WELCOME, prints the report; the exit code is 1 on any FAIL.
+fn run_audit(c: &Cfg, secs: u64) -> i32 {
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("socket");
+    sock.set_nonblocking(true).expect("nonblocking");
+    let mut cl = Client::new(&format!("{}-audit", c.prefix));
+    let mut audit = audit::Audit::default();
+    let start = Instant::now();
+    let ms = || start.elapsed().as_millis() as u64;
+    let mut buf = [0u8; 2048];
+    let mut joined: Option<u64> = None;
+    println!("audit: joining {} for {secs} s...", c.server);
+    loop {
+        let now = ms();
+        while let Ok((n, from)) = sock.recv_from(&mut buf) {
+            if from == c.server {
+                audit.on_datagram(&buf[..n], ms());
+                cl.on_datagram(&buf[..n], ms());
+            }
+        }
+        if let Some(why) = &cl.refused {
+            println!("audit: refused: {why}");
+            return 1;
+        }
+        if cl.id.is_some() && joined.is_none() {
+            joined = Some(now);
+            println!("audit: in as id {}", cl.id.unwrap());
+        }
+        if joined.is_none() && now > 15_000 {
+            println!("audit: no WELCOME in 15 s");
+            return 1;
+        }
+        if joined.is_some_and(|j| now - j >= secs * 1000) {
+            let _ = sock.send_to(&cl.bye(), c.server);
+            let report = audit.report();
+            print!("{}", audit::table(&report));
+            let worst = audit::Audit::worst(&report);
+            println!("audit: {}", worst.word());
+            return if worst == audit::Verdict::Fail { 1 } else { 0 };
+        }
+        for d in cl.tick(now) {
+            let _ = sock.send_to(&d, c.server);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn main() {
     let mut c = cfg();
+    if let Some(secs) = c.audit {
+        std::process::exit(run_audit(&c, secs));
+    }
     let recording = c.replay.as_deref().map(|path| {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");

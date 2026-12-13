@@ -34,6 +34,10 @@ jobs:
       - name: Clippy
         # Warnings are shown, not yet fatal.
         run: cargo clippy --workspace --all-targets --locked
+      - name: Smoke test (a real server, bots and the audit bot over UDP)
+        run: |
+          cargo build --locked -p vimp-server -p vimp-bot
+          sh tools/smoke.sh target/debug 8
 
   client:
     runs-on: ubuntu-latest

@@ -113,6 +113,10 @@ starts `vimp-server` on 127.0.0.1:7788 and three bots that wait for you, then wa
 from where you stand. Start the game; the badge in the corner turns green and the player list (F3) shows them once they are there.
 `Larp\mods\vimp.log` says what the client did; the server window prints joins, leaves and traffic.
 
+`vimp-bot --server <ip:port> --audit 30` joins any server for 30 s and grades what it sends (snapshot rate, gaps,
+impossible positions or speeds, datagram sizes, duplicate copies, round trip): OK, WARN or FAIL per line, exit code 1
+on a FAIL. `tools/smoke.sh` runs a server, three bots and the audit on this PC; CI runs it on every push.
+
 ## Play over the network
 
 The host runs `vimp-server --bind 0.0.0.0:7788` and opens UDP 7788 in their firewall; every player sets
