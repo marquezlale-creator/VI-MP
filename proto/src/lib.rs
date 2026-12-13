@@ -59,6 +59,11 @@ pub const REFUSE: u8 = 11;
 pub const SNAPSHOT: u8 = 12;
 pub const REL: u8 = 20;
 pub const ACK: u8 = 21;
+/// Client to server: my address changed (a router gave me another port); this is my session's token (u64, from
+/// WELCOME). Sent once a second after 2 s with nothing from the server.
+pub const REBIND: u8 = 9;
+/// The server moves a session to the address of a REBIND only once its old address has been silent this long.
+pub const REBIND_AFTER_MS: u64 = 3_000;
 /// Anyone to server, no HELLO needed: what are you? (u64 asker's time). Answered with INFO_REPLY.
 pub const INFO: u8 = 6;
 pub const INFO_REPLY: u8 = 13;
@@ -687,6 +692,23 @@ impl Msg {
         b
     }
 
+    /// A WELCOME with the session number and, after it, the session's token for REBIND (an older client reads no
+    /// further than the session number).
+    pub fn welcome_with_token(id: u16, tick_hz: u16, server_ms: u64, session: u64, token: u64) -> Vec<u8> {
+        let mut b = Self::welcome_with_session(id, tick_hz, server_ms, session);
+        b.extend_from_slice(&token.to_le_bytes());
+        b
+    }
+
+    /// The REBIND token a WELCOME carries, if any.
+    pub fn welcome_token(b: &[u8]) -> Option<u64> {
+        const AT: usize = 3 + 2 + 2 + 8 + 8;
+        if b.len() < AT + 8 || b[..2] != MAGIC || b[2] != WELCOME {
+            return None;
+        }
+        Some(u64::from_le_bytes(b[AT..AT + 8].try_into().ok()?))
+    }
+
     /// The session number a WELCOME repeats, if any (an older server sends none).
     pub fn welcome_session(b: &[u8]) -> Option<u64> {
         const AT: usize = 3 + 2 + 2 + 8;
@@ -747,6 +769,21 @@ impl Msg {
 }
 
 // ---- server info (the server list and freeroam spawn) ------------------------------------------
+
+/// REBIND: u64 token (the idea comes from GotTwoApples' address moves; written for VI:MP).
+pub fn rebind(token: u64) -> Vec<u8> {
+    let mut b = vec![MAGIC[0], MAGIC[1], REBIND];
+    b.extend_from_slice(&token.to_le_bytes());
+    b
+}
+
+/// The token of a REBIND, or None if `b` is not one.
+pub fn read_rebind(b: &[u8]) -> Option<u64> {
+    if b.len() < 11 || b[..2] != MAGIC || b[2] != REBIND {
+        return None;
+    }
+    Some(u64::from_le_bytes(b[3..11].try_into().ok()?))
+}
 
 /// CHALLENGE: 16 bytes of salt, then flags (CH_PASSWORD). Ideas from ReVIved-MP (a password challenge) and
 /// gecko-vimp (a stateless connection cookie); written for VI:MP.

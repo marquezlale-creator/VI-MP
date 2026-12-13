@@ -32,6 +32,10 @@ pub struct Client {
     challenge: Option<([u8; 16], bool)>,
     /// The server did not challenge but asked for the password: send it in clear (an older server).
     password_plain: bool,
+    /// The session's REBIND token (WELCOME), and when the server was last heard.
+    pub token: Option<u64>,
+    last_heard: Option<u64>,
+    last_rebind: Option<u64>,
     /// This start's session number, said in HELLO and repeated in WELCOME (0: an older client, sends none).
     pub session: u64,
     pub id: Option<u16>,
@@ -115,6 +119,9 @@ impl Client {
             password: None,
             challenge: None,
             password_plain: false,
+            token: None,
+            last_heard: None,
+            last_rebind: None,
             session: new_session(name),
             last_ping: None,
             pings: 0,
@@ -124,6 +131,10 @@ impl Client {
     }
 
     pub fn on_datagram(&mut self, b: &[u8], now: u64) {
+        // What shows the server knows our address (a PONG goes to anyone who pings, known or not).
+        if !matches!(Msg::decode(b), Some(Msg::Pong { .. })) {
+            self.last_heard = Some(now);
+        }
         // A password server: answer at once with the proof for this salt.
         if let Some((salt, flags)) = crate::read_challenge(b) {
             if self.id.is_none() {
@@ -149,6 +160,7 @@ impl Client {
             Msg::Welcome { .. } if Msg::welcome_session(b).is_some_and(|s| self.session != 0 && s != self.session) => {}
             Msg::Welcome { id, server_ms, .. } if self.id.is_none() => {
                 self.id = Some(id);
+                self.token = Msg::welcome_token(b);
                 if self.clock.offset.is_none() {
                     self.clock.offset = Some(server_ms as i64 - now as i64);
                 }
@@ -372,6 +384,14 @@ impl Client {
                 self.last_hello = Some(now);
             }
         } else {
+            // Nothing from the server for 2 s: our router may have given us another port. Once a second, our
+            // session's token, so the server moves the session to wherever we now come from.
+            if let (Some(token), Some(heard)) = (self.token, self.last_heard) {
+                if now.saturating_sub(heard) >= 2000 && self.last_rebind.is_none_or(|t| now.saturating_sub(t) >= 1000) {
+                    self.out.push(crate::rebind(token));
+                    self.last_rebind = Some(now);
+                }
+            }
             let every = if self.pings < 4 { 250 } else { 1000 };
             if self.last_ping.is_none_or(|t| now.saturating_sub(t) >= every) {
                 self.out.push(Msg::Ping { t: now }.encode());

@@ -924,6 +924,9 @@ std::string gaitMatrix(const MirrorStats& m, const MirrorStats* base = nullptr, 
 int g_myId = -1;
 // When the server last sent us something of the game (a welcome, a snapshot, a player's details).
 uint64_t g_lastFromServer = 0;
+// Our session's token (WELCOME): after 2 s with nothing from the server, sent once a second (REBIND), so a router
+// that gave us another port does not cost us the session (the server moves it to where we now come from).
+uint64_t g_token = 0, g_lastRebind = 0;
 // The connection-lost box (netlost.h): when the server last sent anything at all (a pong too), whether it ever let us
 // in since we started (or since we last left), and the countdown.
 uint64_t g_lastHeard = 0;
@@ -1866,6 +1869,7 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
                 break;
             }
         }
+        g_token = r.n >= 8 ? r.get<uint64_t>() : 0;  // then the session's REBIND token (an older server sends none)
         g_lastFromServer = now;
         g_everJoined = true;
         g_connecting.clear();
@@ -5561,6 +5565,13 @@ void tickBody() {
     voiceFrame(me, now, gameInFront());
 
     // The server dropped us (a long stall: a ped being made waits up to 300 frames) or restarted: join again.
+    if (g_myId >= 0 && g_token && g_lastFromServer && now - g_lastFromServer >= 2000 && now - g_lastRebind >= 1000) {
+        if (now - g_lastRebind > 5000) logf("net: nothing from the server for 2 s: telling it our session again (our address may have changed)");
+        Writer w(REBIND);
+        w.put<uint64_t>(g_token);
+        sendMsg(w);
+        g_lastRebind = now;
+    }
     if (g_myId >= 0 && g_lastFromServer && now - g_lastFromServer > 8000) {
         logf("the server has sent nothing for %llu s: joining again", (unsigned long long)((now - g_lastFromServer) / 1000));
         for (auto it = g_remotes.begin(); it != g_remotes.end();) {
@@ -5573,6 +5584,7 @@ void tickBody() {
         g_lateness.clear();        // the ids start over too
         g_session = newSession();  // our lanes start over: a new session on the server too
         g_haveSalt = false;        // a new CHALLENGE for the new session
+        g_token = 0;               // and a new token
         g_relSend = RelSend{};
         g_relRecv = RelRecv{};
         vsync::reset();

@@ -16,7 +16,7 @@ namespace wire {
 // ---- protocol (same as proto/src/lib.rs) -------------------------------------------------------
 constexpr uint16_t kVersion = 2;
 enum : uint8_t {
-    HELLO = 1, MOVE = 2, BYE = 3, PING = 4, PONG = 5,
+    HELLO = 1, MOVE = 2, BYE = 3, PING = 4, PONG = 5, REBIND = 9,
     WELCOME = 10, REFUSE = 11, SNAPSHOT = 12, CONNECTING = 16, CHALLENGE = 17, REL = 20, ACK = 21,
 };
 // HELLO flag (after the session number): we answer a CHALLENGE with the password's proof (sha256.h).

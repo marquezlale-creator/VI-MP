@@ -310,6 +310,8 @@ struct Player {
     /// It answered a CHALLENGE from this address: a HELLO starting a new session here must answer one too (a forged
     /// one cannot, so it cannot put this player out).
     proven: bool,
+    /// Secret, given in WELCOME: a REBIND with it moves this session to a new address (its router changed port).
+    token: u64,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -857,6 +859,11 @@ impl Core {
         self.players.get(&id).map(|p| p.addr)
     }
 
+    /// A player's REBIND token (for the tests).
+    pub fn player_token(&self, id: u16) -> Option<u64> {
+        self.players.get(&id).map(|p| p.token)
+    }
+
     /// What players did that scripts listen to, for the caller to take.
     pub fn take_script_in(&mut self) -> Vec<ScriptIn> {
         std::mem::take(&mut self.script_in)
@@ -972,6 +979,11 @@ impl Core {
         // answer goes to it). The local machine is not limited (test bots, a host's own game).
         if Msg::hello_version(b).is_some() && !self.by_addr.contains_key(&from) && !from.ip().is_loopback() && !self.guard.hello(from.ip(), now) {
             return;
+        }
+        // A player's router gave it another port: its session moves here, once the old address has gone quiet (so a
+        // duplicated or replayed REBIND cannot take a live session). Only with the session's secret token.
+        if let Some(token) = vimp_proto::read_rebind(b) {
+            return self.on_rebind(from, token, now);
         }
         if let Some(v) = Msg::hello_version(b) {
             if v != VERSION && !self.by_addr.contains_key(&from) {
@@ -1322,8 +1334,9 @@ impl Core {
     /// WELCOME, repeating the session number of the player's HELLO (an older client sent none: none back).
     fn welcome(&mut self, to: SocketAddr, id: u16, now: u64) {
         let (tick_hz, session) = (self.cfg.tick_hz, self.players.get(&id).and_then(|p| p.session));
+        let token = self.players.get(&id).map_or(0, |p| p.token);
         match session {
-            Some(n) => self.out.push((to, Msg::welcome_with_session(id, tick_hz, now, n))),
+            Some(n) => self.out.push((to, Msg::welcome_with_token(id, tick_hz, now, n, token))),
             None => self.send(to, &Msg::Welcome { id, tick_hz, server_ms: now }),
         }
     }
@@ -1421,6 +1434,14 @@ impl Core {
                 crowd: HashSet::new(),
                 crowd_sent: HashMap::new(),
                 proven: self.proven.remove(&from),
+                token: {
+                    let mut m = self.cookie_secret.to_vec();
+                    m.extend_from_slice(b"token");
+                    m.extend_from_slice(&id.to_le_bytes());
+                    m.extend_from_slice(&now.to_le_bytes());
+                    m.extend_from_slice(&session.unwrap_or(0).to_le_bytes());
+                    u64::from_le_bytes(vimp_proto::sha256::sha256(&m)[..8].try_into().unwrap())
+                },
             },
         );
         let key = self.pvp_key(id);
@@ -1429,6 +1450,28 @@ impl Core {
         self.script_in.push(ScriptIn::Joined { id, name, old });
         self.by_addr.insert(from, id);
         self.welcome(from, id, now);
+    }
+
+    fn on_rebind(&mut self, from: SocketAddr, token: u64, now: u64) {
+        if self.by_addr.contains_key(&from) || token == 0 {
+            return;
+        }
+        let Some((&id, p)) = self.players.iter().find(|(_, p)| p.token == token) else { return };
+        if now.saturating_sub(p.last_seen) < vimp_proto::REBIND_AFTER_MS {
+            return;
+        }
+        let (old, name, license) = (p.addr, p.name.clone(), p.license.clone());
+        // A ban on the new address keeps it out, as a HELLO from there would.
+        if self.refuse_banned(from, &name, license.as_deref()) {
+            self.drop_player(id, "banned (new address)");
+            return;
+        }
+        self.by_addr.remove(&old);
+        self.by_addr.insert(from, id);
+        let p = self.players.get_mut(&id).unwrap();
+        p.addr = from;
+        p.last_seen = now;
+        self.log.push(format!("{name} (id {id}) moved from {old} to {from} (its router changed port): the session goes on"));
     }
 
     /// A wrong password (or proof) from `from`: refused, and counted toward its address' lock (`guard`).

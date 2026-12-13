@@ -353,3 +353,68 @@ mod password_challenge {
         assert_eq!(Msg::hello_password_raw(&again), Some(&b"hunter2"[..]));
     }
 }
+
+#[test]
+fn a_player_whose_router_changes_port_keeps_its_session() {
+    use vimp_proto::client::Client;
+    let mut core = Core::new(Config::default());
+    let mut c = Client::new("Ana");
+    let (old, new) = (from(20, 5000), from(20, 6111));
+    // Joins from `old`.
+    let mut now = 0;
+    while c.id.is_none() && now < 20_000 {
+        for d in c.tick(now) {
+            core.on_datagram(old, &d, now);
+        }
+        for (to, d) in core.take_out() {
+            if to == old {
+                c.on_datagram(&d, now);
+            }
+        }
+        now += 100;
+    }
+    let id = c.id.expect("welcomed");
+    assert!(c.token.is_some_and(|t| t != 0), "WELCOME gave a token");
+    core.take_script_in();
+    let switched = now;
+    // From now on its datagrams come from `new`: the server does not know that address, so the client hears nothing,
+    // and after 2 s it sends its token once a second.
+    let mut moved_at = None;
+    for _ in 0..80 {
+        now += 100;
+        core.step(now);
+        for d in c.tick(now) {
+            core.on_datagram(new, &d, now);
+        }
+        for (to, d) in core.take_out() {
+            if to == new {
+                if !matches!(Msg::decode(&d), Some(Msg::Pong { .. })) {
+                    moved_at.get_or_insert(now);
+                }
+                c.on_datagram(&d, now);
+            }
+        }
+    }
+    let at = moved_at.expect("the server sends to the new address");
+    assert!((3_000..6_000).contains(&(at - switched)), "moved {} ms after the switch", at - switched);
+    assert_eq!(core.player_addr(id), Some(new), "{:?}", core.log);
+    assert!(core.log.iter().any(|l| l.contains("moved from")), "{:?}", core.log);
+    assert_eq!(core.player_names().len(), 1, "no drop, no new join");
+    assert!(!core.take_script_in().iter().any(|i| matches!(i, vimp_server::ScriptIn::Dropped { .. })));
+}
+
+#[test]
+fn a_rebind_does_not_take_a_live_session_or_work_without_the_token() {
+    let mut core = Core::new(Config::default());
+    let id = welcomed(&mut core, from(21, 1), "Bea");
+    // The token is not known to an attacker; a wrong one does nothing.
+    core.on_datagram(from(66, 1), &vimp_proto::rebind(0xDEAD_BEEF), 10_000);
+    assert_eq!(core.player_addr(id), Some(from(21, 1)));
+    // Even with the right token, a session whose address still talks is not moved.
+    core.on_datagram(from(21, 1), &Msg::Ping { t: 1 }.encode(), 10_000);
+    let token = core.player_token(id).unwrap();
+    core.on_datagram(from(66, 1), &vimp_proto::rebind(token), 10_500);
+    assert_eq!(core.player_addr(id), Some(from(21, 1)), "its old address spoke 0.5 s ago");
+    core.on_datagram(from(66, 1), &vimp_proto::rebind(token), 10_000 + vimp_proto::REBIND_AFTER_MS);
+    assert_eq!(core.player_addr(id), Some(from(66, 1)));
+}

@@ -33,6 +33,7 @@ A v1 client (HELLO with version 1) is answered REFUSE "protocol 1, server speaks
 | Type | Name | Body | Direction, when |
 |---|---|---|---|
 | 1 | HELLO | u16 version (2), string name; then (each optional, in this order) u8 + install key, u8 + password field, u64 session number, u8 flags (1: I answer CHALLENGE) | client: every 1 s until WELCOME or REFUSE |
+| 9 | REBIND | u64 the session's token (WELCOME) | client: after 2 s with nothing from the server, once a second (below) |
 | 17 | CHALLENGE | 16 bytes of salt | server: this server has a password; answer with its proof (below) |
 | 16 | CONNECTING | u64 the HELLO's session number (0: it had none), u16 + text (UTF-8, at most 512 bytes) | server: not let in yet (below); an older client ignores it |
 | 2 | MOVE | u16 net, u32 seq, u32 t, pose | client: 20 Hz, for each entity it owns; the server drops a seq not newer than the last |
@@ -359,3 +360,14 @@ Compatibility:
 - an older server never challenges; it lets the client in, or answers "this server needs a password", and the newer
   client then sends the password in clear, once;
 - a client with no password challenged with flag 1 stops with "this server needs a password".
+
+## Keeping a session when the address changes
+
+(The idea comes from GotTwoApples; written for VI:MP.) A router may give a player another port in the middle of a
+game; the server did not know the new address, dropped the player 20 s later, and its scripts saw a drop and a new
+join. Now WELCOME carries, after the session number, a secret u64 token. A client that hears nothing from the server
+for 2 s (a PONG does not count: the server answers anyone's PING) sends REBIND with it once a second. The server
+moves the session to the REBIND's address, keeping everything (id, lanes, entities, scripts' state), but only once
+the old address has been silent for 3 s, so a duplicated or replayed REBIND cannot take a live session; a ban on the
+new address still applies.
+
