@@ -34,6 +34,7 @@
 #include "interp.h"
 #include "netlost.h"
 #include "sha256.h"
+#include "status.h"
 #include "anim.h"
 #include "jitter.h"
 #include "ui_kit.h"
@@ -5565,6 +5566,27 @@ void tickBody() {
     native_prompts::tick();
     voiceFrame(me, now, gameInFront());
 
+    // Our state for the launcher (status.h): vimp-status.txt beside us, once a second, renamed into place.
+    static uint64_t s_statusAt = 0;
+    if (now - s_statusAt >= 1000) {
+        s_statusAt = now;
+        status::State st;
+        st.myId = g_myId;
+        st.refused = g_refused;
+        st.connecting = g_connecting;
+        st.lost = g_lost.dropped;
+        st.server = g_cfg.server;
+        st.players = static_cast<int>(g_remotes.size());
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        st.unixMs = ((static_cast<uint64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) / 10000) - 11644473600000ull;
+        const std::string text = status::text(st), path = g_dir + "vimp-status.txt", tmp = path + ".tmp";
+        if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
+            const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+            std::fclose(f);
+            if (ok) MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
+    }
     // The server dropped us (a long stall: a ped being made waits up to 300 frames) or restarted: join again.
     if (g_myId >= 0 && g_token && g_lastFromServer && now - g_lastFromServer >= 2000 && now - g_lastRebind >= 1000) {
         if (now - g_lastRebind > 5000) logf("net: nothing from the server for 2 s: telling it our session again (our address may have changed)");

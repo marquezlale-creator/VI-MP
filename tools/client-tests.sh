@@ -9,7 +9,7 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 cd "$root"
 fail=0
-for t in follow interp netlost anim jitter pending logup aim arm outfit combat sha256 filecache; do
+for t in follow interp netlost anim jitter pending logup aim arm outfit combat sha256 filecache status; do
     "$cxx" -std=c++20 -O1 -Wall -Iclient "client/${t}_test.cpp" -o "$out/$t"
     if "$out/$t" > "$out/$t.log" 2>&1 && ! grep -q '^FAIL' "$out/$t.log"; then
         echo "ok   ${t}_test"

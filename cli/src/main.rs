@@ -24,6 +24,7 @@ mod runtime;
 mod update;
 #[cfg(windows)]
 mod nui;
+mod gamestatus;
 #[cfg(windows)]
 mod window;
 
@@ -630,6 +631,11 @@ fn cmd_status(ctx: &Ctx, a: &mut Args) -> ExitCode {
         println!("{} ({}): vimp.asi {asi}, ViceHook.dll {vh}", mods.display(), rt.label());
         if rt.loader {
             println!("{}: ViceHook's loader {loader}", loader_path(&rt).display());
+        }
+        match gamestatus::read(&mods, now_ms()) {
+            Some((st, true)) => println!("game: {}", gamestatus::line(&st)),
+            Some((st, false)) => println!("game: not running (last: {})", gamestatus::line(&st)),
+            None => {}
         }
         if let Ok(game) = game_exe(ctx, &rt, None) {
             match runtime::game_build_warning(&game) {
@@ -1247,9 +1253,22 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
         println!("started {} (pid {}), log {}", rt.label(), child.id(), log.display());
         if wait {
-            let code = match child.wait() {
-                Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
-                Err(e) => fail(e.to_string()),
+            // While it runs: each change of the game's state (gamestatus.rs), as it says it.
+            let mut said = String::new();
+            let code = loop {
+                match child.try_wait() {
+                    Ok(Some(s)) => break ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
+                    Ok(None) => {}
+                    Err(e) => break fail(e.to_string()),
+                }
+                if let Some((st, true)) = gamestatus::read(&rt.mods, now_ms()) {
+                    let l = gamestatus::line(&st);
+                    if l != said {
+                        println!("game: {l}");
+                        said = l;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(500));
             };
             return fallback(code);
         }

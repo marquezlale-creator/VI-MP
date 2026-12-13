@@ -142,6 +142,10 @@ target_compile_options(pending_test PRIVATE /W4 /EHsc /utf-8)
 add_executable(logup_test logup_test.cpp)
 target_compile_options(logup_test PRIVATE /W4 /EHsc /utf-8)
 
+# status_test: the game's state for the launcher (status.h), no game.
+add_executable(status_test status_test.cpp)
+target_compile_options(status_test PRIVATE /W4 /EHsc /utf-8)
+
 # filecache_test: resource files kept between visits (filecache.h), in a folder of its own, no game.
 add_executable(filecache_test filecache_test.cpp)
 target_compile_options(filecache_test PRIVATE /W4 /EHsc /utf-8)
