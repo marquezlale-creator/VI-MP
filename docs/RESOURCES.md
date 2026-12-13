@@ -73,7 +73,7 @@ The command runs once the script that asked has returned, so a resource may rest
 | Part | Status |
 |---|---|
 | `fxmanifest.lua`, globs, dependencies, `convar_category` | done (`server/src/resources.rs`) |
-| Server scripts: one Lua state per resource | done (`server/src/script.rs`, `prelude.lua`) |
+| Server scripts: one Lua state per resource | done (`server/src/script.rs`, `prelude.lua`), with an instruction and memory limit |
 | Events: AddEventHandler, RegisterNetEvent, TriggerEvent, TriggerClientEvent(Internal), `source`, GetInvokingResource | done |
 | Threads: CreateThread, Wait, SetTimeout, promise, Citizen.Await | done |
 | Exports between resources, function references | done |
@@ -91,6 +91,24 @@ The command runs once the script that asked has returned, so a resource may rest
 | JS scripts | no (skipped with a warning) |
 | Voice (Mumble* functions) | state only, no audio yet |
 | NUI (resource HTML pages) | done: a WebView2 window over the game (`docs/NUI.md`) |
+
+## Limits on server scripts
+
+One resource cannot stop the server any more. Every call from the server into a resource (an event, a tick of its
+threads, a command, an export from another resource) may run at most `vimp_script_instruction_limit` Lua
+instructions (50 000 000, about a quarter of a second) before it is stopped with an error in the console:
+`ran N instructions without a Wait (vimp_script_instruction_limit ...): stopped`. A thread that `Wait`s starts a new
+count each time it wakes, so long work split by `Wait(0)` is never stopped. Once a call has been stopped, `pcall`,
+`xpcall` and `coroutine.resume` in it pass the error on, so a loop around them cannot catch it for good. Each
+resource's Lua may also hold at most `vimp_script_memory_mb` (256) of memory; past it, allocations fail with "not
+enough memory". `0` turns either limit off. Set them in `server.cfg` before the resources start:
+
+```
+set vimp_script_instruction_limit 100000000
+set vimp_script_memory_mb 512
+```
+
+The ideas come from SixM, sixm and Sawgrass, which each stop runaway scripts this way (written anew for VI:MP).
 
 ## The chat
 

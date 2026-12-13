@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -214,6 +215,75 @@ fn strip_colors(s: &str) -> String {
     out
 }
 
+/// vimp_script_instruction_limit: the most Lua instructions one call from the server into a resource (an event, a
+/// tick of its threads, a command, an export) may run before it is stopped with an error. About a quarter of a
+/// second; a resource that needs longer must Wait. 0: no limit.
+pub const DEFAULT_INSTRUCTION_LIMIT: u64 = 50_000_000;
+/// vimp_script_memory_mb: the most memory one resource's Lua may hold. 0: no limit.
+pub const DEFAULT_SCRIPT_MEMORY_MB: u64 = 256;
+/// The watchdog looks every this many instructions.
+const WATCH_STEP: u32 = 1000;
+
+/// The watchdog of one resource's Lua: the instructions run since the server last called into it. Kept in the
+/// Lua state's app data, so every entry (`entered`) finds it.
+#[derive(Clone)]
+struct Budget {
+    used: Arc<AtomicU64>,
+    limit: u64,
+}
+
+impl Budget {
+    fn tripped(&self) -> bool {
+        self.used.load(Ordering::Relaxed) > self.limit
+    }
+}
+
+/// Puts the watchdog on a new Lua state (ideas from SixM, sixm and Sawgrass: a resource with `while true do end`
+/// froze the whole server, and with it every player). The hook is global, so the coroutines CreateThread makes are
+/// watched too. Past the limit it raises an error in resource code; in the prelude it lets go until the next
+/// look, so the scheduler and the event dispatcher are never cut in half. The count stays past the limit until the
+/// call ends, so a `pcall` in a loop cannot swallow it for good.
+fn install_watchdog(lua: &Lua, limit: u64, memory_mb: u64) -> mlua::Result<()> {
+    if memory_mb > 0 {
+        lua.set_memory_limit((memory_mb as usize).saturating_mul(1 << 20))?;
+    }
+    if limit == 0 {
+        return Ok(());
+    }
+    let used = Arc::new(AtomicU64::new(0));
+    lua.set_app_data(Budget { used: used.clone(), limit });
+    let step = (WATCH_STEP as u64).min(limit).max(1);
+    lua.set_global_hook(mlua::HookTriggers::new().every_nth_instruction(step as u32), move |_, debug| {
+        let n = used.fetch_add(step, Ordering::Relaxed) + step;
+        if n <= limit {
+            return Ok(mlua::VmState::Continue);
+        }
+        if debug.source().source.as_deref().is_some_and(|s| s.starts_with("@vimp/")) {
+            return Ok(mlua::VmState::Continue);
+        }
+        Err(mlua::Error::runtime(format!(
+            "ran {n} instructions without a Wait (vimp_script_instruction_limit {limit}): stopped"
+        )))
+    })
+}
+
+/// Runs `f`, a call from the server into `lua`, with a fresh instruction budget; the caller's count comes back after
+/// (an export calls into another resource, which may call back).
+fn entered<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
+    let used = lua.app_data_ref::<Budget>().map(|b| b.used.clone());
+    let prev = used.as_ref().map(|u| u.swap(0, Ordering::Relaxed));
+    let r = f();
+    if let (Some(u), Some(p)) = (used, prev) {
+        u.store(p, Ordering::Relaxed);
+    }
+    r
+}
+
+/// A convar as a whole number, or `default` when it is unset or not a number.
+fn convar_u64(convars: &HashMap<String, (String, bool)>, name: &str, default: u64) -> u64 {
+    convars.get(name).and_then(|(v, _)| v.trim().parse().ok()).unwrap_or(default)
+}
+
 impl Runtime {
     pub fn new(convars: HashMap<String, (String, bool)>) -> Runtime {
         let host = Host { convars, ..Default::default() };
@@ -231,10 +301,10 @@ impl Runtime {
     /// Calls global `f` with `args` in every resource; errors go to the console.
     fn broadcast(host: &Arc<Mutex<Host>>, vms: &Arc<Mutex<Vec<Vm>>>, f: &str, args: impl Fn(&Lua) -> mlua::Result<MultiValue>) {
         for (name, lua) in Self::all_luas(vms) {
-            let r = (|| -> mlua::Result<()> {
+            let r = entered(&lua, || -> mlua::Result<()> {
                 let func: Function = lua.globals().get(f)?;
                 func.call::<()>(args(&lua)?)
-            })();
+            });
             if let Err(e) = r {
                 host.lock().unwrap().out.push(Out::Print(format!("[{name}] error: {e}")));
             }
@@ -298,6 +368,10 @@ impl Runtime {
         let r = res.clone();
         t.set("resource_name", lua.create_function(move |_, ()| Ok(r.clone()))?)?;
         t.set("is_server", lua.create_function(|_, ()| Ok(true))?)?;
+        t.set(
+            "watchdog_tripped",
+            lua.create_function(|lua, ()| Ok(lua.app_data_ref::<Budget>().is_some_and(|b| b.tripped())))?,
+        )?;
         t.set("now", lua.create_function(move |_, ()| Ok(start.elapsed().as_millis() as i64))?)?;
         let (h, r) = (host.clone(), res.clone());
         t.set(
@@ -360,7 +434,8 @@ impl Runtime {
             lua.create_function(move |lua, (target, fname, args): (String, String, mlua::LuaString)| {
                 let other = Self::lua_of(&v, &target).ok_or_else(|| lerr(format!("no such resource {target}")))?;
                 let f: Function = other.globals().get("__vimp_export")?;
-                let packed: mlua::LuaString = f.call((fname, other.create_string(&*args.as_bytes())?, r.clone()))?;
+                let packed: mlua::LuaString =
+                    entered(&other, || f.call((fname, other.create_string(&*args.as_bytes())?, r.clone())))?;
                 lua.create_string(&*packed.as_bytes())
             })?,
         )?;
@@ -371,7 +446,8 @@ impl Runtime {
                 let (target, id) = reference.rsplit_once(':').ok_or_else(|| lerr("bad function reference"))?;
                 let other = Self::lua_of(&v, target).ok_or_else(|| lerr(format!("no such resource {target}")))?;
                 let f: Function = other.globals().get("__vimp_callref")?;
-                let packed: mlua::LuaString = f.call((id.to_string(), other.create_string(&*args.as_bytes())?))?;
+                let packed: mlua::LuaString =
+                    entered(&other, || f.call((id.to_string(), other.create_string(&*args.as_bytes())?)))?;
                 lua.create_string(&*packed.as_bytes())
             })?,
         )?;
@@ -642,7 +718,15 @@ impl Runtime {
         let lua = unsafe { Lua::unsafe_new_with(mlua::StdLib::ALL_SAFE | mlua::StdLib::DEBUG, mlua::LuaOptions::default()) };
         // Known before its prelude runs: the second layer reads the manifest.
         self.vms.lock().unwrap().push(Vm { name: r.name.clone(), dir: r.dir.clone(), lua: lua.clone(), manifest: r.manifest.clone() });
+        let (limit, memory_mb) = {
+            let h = self.host.lock().unwrap();
+            (
+                convar_u64(&h.convars, "vimp_script_instruction_limit", DEFAULT_INSTRUCTION_LIMIT),
+                convar_u64(&h.convars, "vimp_script_memory_mb", DEFAULT_SCRIPT_MEMORY_MB),
+            )
+        };
         let setup = (|| -> mlua::Result<()> {
+            install_watchdog(&lua, limit, memory_mb)?;
             luaval::install(&lua)?;
             let host = self.host_table(&lua, &r.name)?;
             lua.globals().set("__host", host.clone())?;
@@ -669,7 +753,7 @@ impl Runtime {
                 }
             };
             // A script runs as a thread, so its top level may Wait (FiveM allows it).
-            let run = (|| -> mlua::Result<()> {
+            let run = entered(&lua, || -> mlua::Result<()> {
                 // Through the prelude: FiveM's `hash` literals become numbers first.
                 let loader: Function = lua.globals().get("__vimp_load")?;
                 let (chunk, err): (Option<Function>, Option<String>) =
@@ -677,7 +761,7 @@ impl Runtime {
                 let chunk = chunk.ok_or_else(|| lerr(err.unwrap_or_default()))?;
                 let ct: Function = lua.globals().get("CreateThread")?;
                 ct.call::<()>(chunk)
-            })();
+            });
             if let Err(e) = run {
                 self.print(format!("[{}] {f}: {e}", r.name));
             }
@@ -824,10 +908,10 @@ impl Runtime {
         }
         let Some((res, _)) = owner else { return true };
         if let Some(lua) = Self::lua_of(vms, &res) {
-            let r = (|| -> mlua::Result<()> {
+            let r = entered(&lua, || -> mlua::Result<()> {
                 let f: Function = lua.globals().get("__vimp_command")?;
                 f.call::<()>((cmd.clone(), src as i64, line.to_string()))
-            })();
+            });
             if let Err(e) = r {
                 host.lock().unwrap().out.push(Out::Print(format!("[{res}] error: {e}")));
             }
@@ -1103,6 +1187,118 @@ mod tests {
             .collect();
         let want = [(-1, "server: hi 5"), (7, "just text"), (7, "one"), (7, "two")];
         assert_eq!(said, want.map(|(t, l)| (t, l.to_string())));
+    }
+
+    #[test]
+    fn the_watchdog_stops_runaway_scripts_and_the_server_goes_on() {
+        let root = tmp("watchdog");
+        let spin = res(
+            &root,
+            "spin",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    RegisterNetEvent('spin', function() while true do end end)
+                    RegisterNetEvent('swallow', function()
+                        while true do pcall(function() while true do end end) end
+                    end)
+                    RegisterNetEvent('hog', function()
+                        local t = {}
+                        for i = 1, 1e9 do t[i] = string.rep('x', 4096) .. i end
+                    end)
+                    RegisterNetEvent('ping', function() print('pong') end)
+                    exports('forever', function() while true do end end)
+                    CreateThread(function()
+                        -- Long, but it waits between pieces: never stopped.
+                        for _ = 1, 4 do
+                            for _ = 1, 300000 do end
+                            Wait(0)
+                        end
+                        print('patient thread done')
+                        Wait(0)
+                        while true do end
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let caller = res(
+            &root,
+            "caller",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                (
+                    "s.lua",
+                    r#"
+                    RegisterNetEvent('call', function()
+                        local ok, err = pcall(function() return exports.spin:forever() end)
+                        print('export ok=' .. tostring(ok) .. ' ' .. tostring(err):sub(1, 60))
+                    end)
+                    "#,
+                ),
+            ],
+        );
+        let convars = HashMap::from([
+            ("vimp_script_instruction_limit".to_string(), ("1000000".to_string(), false)),
+            ("vimp_script_memory_mb".to_string(), ("16".to_string(), false)),
+        ]);
+        let mut rt = Runtime::new(convars);
+        rt.start(&spin).unwrap();
+        rt.start(&caller).unwrap();
+        prints(&mut rt);
+        let stopped = |p: &[String]| p.iter().any(|l| l.contains("without a Wait"));
+
+        rt.net_event(1, "spin", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(stopped(&p), "an endless handler is stopped: {p:#?}");
+
+        rt.net_event(1, "swallow", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(stopped(&p), "a pcall in a loop does not swallow it: {p:#?}");
+
+        rt.net_event(1, "hog", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("memory")), "the memory cap holds: {p:#?}");
+
+        rt.net_event(1, "call", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("export ok=false")), "an endless export fails for its caller: {p:#?}");
+
+        // The thread waits between pieces, then spins: the patient part ends, the spin is stopped.
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            rt.tick();
+        }
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("patient thread done")), "{p:#?}");
+        assert!(stopped(&p), "an endless thread is stopped: {p:#?}");
+
+        // And the resource still answers.
+        rt.net_event(1, "ping", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("pong")), "{p:#?}");
+    }
+
+    #[test]
+    fn the_watchdog_can_be_turned_off() {
+        let root = tmp("watchdog-off");
+        let r = res(
+            &root,
+            "long",
+            &[
+                ("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"),
+                ("s.lua", "RegisterNetEvent('go', function() for _ = 1, 3000000 do end print('finished') end)\n"),
+            ],
+        );
+        let convars = HashMap::from([("vimp_script_instruction_limit".to_string(), ("0".to_string(), false))]);
+        let mut rt = Runtime::new(convars);
+        rt.start(&r).unwrap();
+        prints(&mut rt);
+        rt.net_event(1, "go", &luaval_args(""));
+        let p = prints(&mut rt);
+        assert!(p.iter().any(|l| l.contains("finished")), "{p:#?}");
     }
 
     #[test]

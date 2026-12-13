@@ -83,12 +83,14 @@ end
 -- A thread: a coroutine, when it wakes, and the `source` it ran with.
 local threads = {}
 local current = nil
+-- The scheduler's own: resource code may get watched versions of these (the watchdog, at the end).
+local co_resume = coroutine.resume
 
 local function step(t, ...)
 	local prev = current
 	current = t
 	source = t.src
-	local ok, res = coroutine.resume(t.co, ...)
+	local ok, res = co_resume(t.co, ...)
 	current = prev
 	source = prev and prev.src or nil
 	if not ok then
@@ -319,7 +321,7 @@ function __vimp_export(name, payload, invoker)
 	local args = table.pack(msgpack.unpack_args(payload))
 	local prevCur = current
 	current = t
-	local r = table.pack(coroutine.resume(t.co, table.unpack(args, 1, args.n)))
+	local r = table.pack(co_resume(t.co, table.unpack(args, 1, args.n)))
 	current = prevCur
 	invoking = prev
 	if not r[1] then error(debug.traceback(t.co, tostring(r[2])), 0) end
@@ -832,4 +834,19 @@ print = function(...)
 	local p = table.pack(...)
 	for i = 1, p.n do p[i] = tostring(p[i]) end
 	host.print(table.concat(p, ' ', 1, p.n))
+end
+
+-- The server's watchdog (vimp_script_instruction_limit) raises an error in a call that runs too long. Once it has,
+-- pcall, xpcall and coroutine.resume in that call pass the error on instead of catching it, so a loop around them
+-- cannot keep the server busy for good. Until the call ends; then everything is as in plain Lua again.
+if host.watchdog_tripped then
+	local tripped = host.watchdog_tripped
+	local function pass(ok, ...)
+		if not ok and tripped() then error((...), 0) end
+		return ok, ...
+	end
+	local rawpcall, rawxpcall, rawresume = pcall, xpcall, coroutine.resume
+	pcall = function(f, ...) return pass(rawpcall(f, ...)) end
+	xpcall = function(f, h, ...) return pass(rawxpcall(f, h, ...)) end
+	coroutine.resume = function(co, ...) return pass(rawresume(co, ...)) end
 end
