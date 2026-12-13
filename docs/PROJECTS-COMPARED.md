@@ -68,6 +68,9 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 | A session kept when the router changes port (REBIND) | The player was dropped and joined again | `proto`, `server`, `client/vimp.cpp` |
 | UPnP port forwarding with double-NAT detection (`sv_upnp 1`) | Hosts had to open ports by hand | `server/src/upnp.rs` |
 | Driverless vehicles go to who is near them | A car stayed with an owner 1 km away; a kept car was never picked up | `server/src/lib.rs` |
+| Rooms: NAT punching through an introducer (`vimp-introducer`, `sv_introducer`, `room:<code>@host`) | A host behind CGNAT or with UPnP off could not be reached at all | `proto/src/rendezvous.rs`, `server/src/introducer.rs`, `client/rendezvous.h` |
+| Masterlist heartbeats signed with the server's Ed25519 key (`server.key`) | Anyone could post a heartbeat in a server's name | `server/src/master.rs` |
+| Shared people and traffic (`vimp_population`, off by default): one host per area, the others see its NPCs | Every game had its own NPCs, or none | `server/src/lib.rs`, `client/popshare.h`, docs/POPULATION.md |
 
 **FiveM compatibility and features**
 
@@ -79,6 +82,8 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
 | `StartResource`, `StopResource`, `onResourceStarting`, `onResourceListRefresh` | `server/src/script.rs` |
 | `baseevents:onPlayerKilled` / `onPlayerDied` from the server | `server/src/script.rs` |
 | `NetworkGetEntityOwner`, `GetEntityType` | `prelude_compat.lua` |
+| `CreateVehicle` and `CreatePed` on the server, `DeleteEntity` | `server/src/lib.rs`, `prelude_compat.lua` |
+| Discord status: `SetRichPresence`, `SetDiscordAppId`, `SetDiscordRichPresence*` (shown by the launcher) | `cli/src/discord.rs`, `client/status.h` |
 | PvP state in each player's state bag (`pvpPassive`, `pvpTeam`) | `server/src/lib.rs` |
 | `worldsync`: one clock and weather for everyone, optional weather cycle | `testdata/example/resources/worldsync` |
 | `wantedshare` and `revive` (optional resources; server side tested, client not tried in the game) | `testdata/example/resources` |
