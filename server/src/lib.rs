@@ -181,6 +181,9 @@ pub struct Config {
     /// vimp_password_plain (on by default): a password sent in clear in HELLO (an older vimp.asi) is taken. Off: only
     /// the proof of a CHALLENGE is (a newer vimp.asi never sends the password itself to a server that challenges).
     pub password_plain: bool,
+    /// vimp_require_challenge (off by default): a client that does not answer a CHALLENGE (an older vimp.asi) is
+    /// refused, so every player proved its address before it got a place.
+    pub require_challenge: bool,
 }
 
 /// Crowds (`Config::crowd_near`): entities this near always go at full rate...
@@ -215,6 +218,7 @@ impl Default for Config {
             death_messages: true,
             crowd_near: 20,
             password_plain: true,
+            require_challenge: false,
         }
     }
 }
@@ -303,6 +307,9 @@ struct Player {
     /// to it with which flags.
     crowd: HashSet<u16>,
     crowd_sent: HashMap<u16, (u64, u8)>,
+    /// It answered a CHALLENGE from this address: a HELLO starting a new session here must answer one too (a forged
+    /// one cannot, so it cannot put this player out).
+    proven: bool,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -509,15 +516,12 @@ pub struct Core {
     pub moves_dropped: u64,
     /// When vehicles with no driver were last looked at (VEHICLE_REBALANCE_MS).
     rebalanced_at: u64,
-    /// The CHALLENGE each address was sent (password servers): its salt and until when it is good.
-    challenges: HashMap<SocketAddr, ([u8; 16], u64)>,
-    /// A secret, random per start (the OS's), and a count: the salts.
-    salt_key: std::collections::hash_map::RandomState,
-    salt_n: u64,
+    /// A secret, random per start (the OS's): a CHALLENGE's salt is made of it, the address and the time, so the
+    /// server keeps nothing per address until the answer comes (forged addresses fill no table).
+    cookie_secret: [u8; 32],
+    /// Addresses that answered a CHALLENGE and are being let in: their player is marked as such.
+    proven: HashSet<SocketAddr>,
 }
-
-/// At most this many CHALLENGEs waiting for an answer.
-pub const MAX_CHALLENGES: usize = 4096;
 
 /// vimp_client_logs: the most of a player's log taken in one second (its game sends ~4 KB a second at most).
 pub const CLIENT_LOG_RATE: usize = 32 * 1024;
@@ -600,9 +604,16 @@ impl Core {
             guard: guard::Guard::default(),
             moves_dropped: 0,
             rebalanced_at: 0,
-            challenges: HashMap::new(),
-            salt_key: std::collections::hash_map::RandomState::new(),
-            salt_n: 0,
+            cookie_secret: {
+                use std::hash::BuildHasher;
+                let mut s = [0u8; 32];
+                for (i, c) in s.chunks_mut(8).enumerate() {
+                    let h = std::collections::hash_map::RandomState::new().hash_one((i, std::time::SystemTime::now()));
+                    c.copy_from_slice(&h.to_le_bytes());
+                }
+                s
+            },
+            proven: HashSet::new(),
         }
     }
 
@@ -1006,51 +1017,48 @@ impl Core {
             (Msg::Hello { name, .. }, None) => {
                 // An empty one is none: a client that sends its session number sends a password field always.
                 let pw = Msg::hello_password(b).filter(|p| !p.is_empty());
-                if self.cfg.locked() {
-                    // Too many wrong guesses from this address lately: not even looked at.
+                let locked = self.cfg.locked();
+                // Too many wrong guesses from this address lately: not even looked at.
+                if locked {
                     if let Some(secs) = self.guard.password_locked(from.ip(), now) {
                         let why = format!("too many wrong passwords: wait {secs} s");
                         self.send(from, &Msg::Refuse { reason: why });
                         return;
                     }
-                    let raw = Msg::hello_password_raw(b).unwrap_or(&[]);
-                    let proof = raw.len() == 33 && raw[0] == vimp_proto::PROOF_MARK;
-                    // A newer client that sent no password: it is challenged (the same salt again if it is still good,
-                    // in case the first CHALLENGE was lost).
-                    if raw.is_empty() && Msg::hello_flags(b) & vimp_proto::HF_CHALLENGE != 0 {
-                        self.challenge(from, now);
-                        return;
+                }
+                if Msg::hello_flags(b) & vimp_proto::HF_CHALLENGE != 0 {
+                    // A newer client proves it gets what is sent to its address (and, on a password server, that it
+                    // knows the password) before it gets a place: a forged address takes nothing.
+                    match self.proof_ok(b, from, now) {
+                        None => return self.challenge(from, now),
+                        Some(false) if !locked => return self.challenge(from, now),
+                        Some(false) => {
+                            self.wrong_password(from, &name, now, true);
+                            return;
+                        }
+                        Some(true) => {
+                            if self.proven.len() >= 4096 {
+                                self.proven.clear();
+                            }
+                            self.proven.insert(from);
+                        }
                     }
-                    let ok = if proof {
-                        let want = self.challenges.get(&from).filter(|c| now < c.1).map(|c| {
-                            vimp_proto::password_proof(&c.0, self.cfg.password.as_deref().unwrap_or(""))
-                        });
-                        want.is_some_and(|w| w[..] == raw[1..])
-                    } else {
-                        pw.as_deref() == self.cfg.password.as_deref()
-                    };
-                    if ok && !proof && !self.cfg.password_plain {
-                        self.log.push(format!("refused {from} ({name}): password in clear (vimp_password_plain off)"));
-                        let full = "Update vimp.asi: this server takes no password in clear (vimp_password_plain off).";
+                } else {
+                    // An older vimp.asi: no CHALLENGE, the password (if any) in clear.
+                    if self.cfg.require_challenge {
+                        self.log.push(format!("refused {from} ({name}): an older client (vimp_require_challenge)"));
+                        let full = "Update vimp.asi: this server lets in only games that answer its challenge.";
                         self.out.push((from, Msg::refuse_with_text("update vimp.asi", full)));
                         return;
                     }
-                    if ok {
-                        self.challenges.remove(&from);
+                    if locked && pw.as_deref() != self.cfg.password.as_deref() {
+                        self.wrong_password(from, &name, now, pw.is_some());
+                        return;
                     }
-                    if !ok {
-                        let pw = if proof { Some("(proof)".to_string()) } else { pw };
-                        let why = if pw.is_some() { "wrong password" } else { "this server needs a password" };
-                        self.log.push(format!("refused {from} ({name}): {why}"));
-                        if pw.is_some() && self.guard.wrong_password(from.ip(), now) {
-                            self.log.push(format!(
-                                "{}: {} wrong passwords: its HELLOs are refused for {} s",
-                                from.ip(),
-                                guard::PASSWORD_TRIES,
-                                guard::PASSWORD_LOCK_MS / 1000
-                            ));
-                        }
-                        self.send(from, &Msg::Refuse { reason: why.into() });
+                    if locked && !self.cfg.password_plain {
+                        self.log.push(format!("refused {from} ({name}): password in clear (vimp_password_plain off)"));
+                        let full = "Update vimp.asi: this server takes no password in clear (vimp_password_plain off).";
+                        self.out.push((from, Msg::refuse_with_text("update vimp.asi", full)));
                         return;
                     }
                 }
@@ -1064,9 +1072,25 @@ impl Core {
             }
             // Another start of the client from the same address (its reliable lanes begin again at 1): what this
             // session sent and was told means nothing to it. A new session, as from a new address.
+            // A player who proved its address: a new session needs a new proof (a forged HELLO cannot give one, so it
+            // cannot put the player out). Challenged first; without the flag, not taken.
+            (Msg::Hello { name, .. }, Some(id))
+                if Msg::hello_session(b).is_some_and(|n| self.players[&id].session != Some(n))
+                    && self.players[&id].proven
+                    && self.proof_ok(b, from, now) != Some(true) =>
+            {
+                if Msg::hello_flags(b) & vimp_proto::HF_CHALLENGE != 0 && self.proof_ok(b, from, now).is_none() {
+                    self.challenge(from, now);
+                } else {
+                    self.log.push(format!("{from}: a HELLO for a new session of {name}'s address without a valid proof: ignored"));
+                }
+            }
             (Msg::Hello { name, .. }, Some(id))
                 if Msg::hello_session(b).is_some_and(|n| self.players[&id].session != Some(n)) =>
             {
+                if self.proof_ok(b, from, now) == Some(true) {
+                    self.proven.insert(from);
+                }
                 let mut replaced = std::mem::take(&mut self.players.get_mut(&id).unwrap().replaced);
                 replaced.extend(self.players[&id].session);
                 if replaced.len() > REPLACED_KEPT {
@@ -1396,6 +1420,7 @@ impl Core {
                 log_dropped: 0,
                 crowd: HashSet::new(),
                 crowd_sent: HashMap::new(),
+                proven: self.proven.remove(&from),
             },
         );
         let key = self.pvp_key(id);
@@ -1406,31 +1431,47 @@ impl Core {
         self.welcome(from, id, now);
     }
 
-    /// Sends `from` a CHALLENGE: its salt, made anew unless the last one is still good (a lost CHALLENGE, a HELLO
-    /// repeated every second). The table is bounded: expired ones go first, and when it is full, nobody new is
-    /// challenged until some expire (HELLOs are rate limited per address, `guard`).
+    /// A wrong password (or proof) from `from`: refused, and counted toward its address' lock (`guard`).
+    fn wrong_password(&mut self, from: SocketAddr, name: &str, now: u64, given: bool) {
+        let why = if given { "wrong password" } else { "this server needs a password" };
+        self.log.push(format!("refused {from} ({name}): {why}"));
+        if given && self.guard.wrong_password(from.ip(), now) {
+            self.log.push(format!(
+                "{}: {} wrong passwords: its HELLOs are refused for {} s",
+                from.ip(),
+                guard::PASSWORD_TRIES,
+                guard::PASSWORD_LOCK_MS / 1000
+            ));
+        }
+        self.send(from, &Msg::Refuse { reason: why.into() });
+    }
+
+    /// The salt of `from`'s CHALLENGE in time window `w` (CHALLENGE_MS): the secret, the address and the window,
+    /// hashed. Nothing is kept: an answer is checked by making the salt again.
+    fn salt(&self, from: SocketAddr, w: u64) -> [u8; 16] {
+        let mut m = self.cookie_secret.to_vec();
+        m.extend_from_slice(from.to_string().as_bytes());
+        m.extend_from_slice(&w.to_le_bytes());
+        vimp_proto::sha256::sha256(&m)[..16].try_into().unwrap()
+    }
+
+    /// Sends `from` a CHALLENGE (20 bytes: never more than the HELLO it answers).
     fn challenge(&mut self, from: SocketAddr, now: u64) {
-        let salt = match self.challenges.get(&from) {
-            Some(&(salt, until)) if now < until => salt,
-            _ => {
-                if self.challenges.len() >= MAX_CHALLENGES {
-                    self.challenges.retain(|_, c| now < c.1);
-                    if self.challenges.len() >= MAX_CHALLENGES {
-                        return;
-                    }
-                }
-                use std::hash::BuildHasher;
-                let mut salt = [0u8; 16];
-                for half in 0..2 {
-                    self.salt_n += 1;
-                    let h = self.salt_key.hash_one((self.salt_n, now, from, half));
-                    salt[half * 8..half * 8 + 8].copy_from_slice(&h.to_le_bytes());
-                }
-                self.challenges.insert(from, (salt, now + vimp_proto::CHALLENGE_MS));
-                salt
-            }
-        };
-        self.out.push((from, vimp_proto::challenge(&salt)));
+        let flags = if self.cfg.locked() { vimp_proto::CH_PASSWORD } else { 0 };
+        let salt = self.salt(from, now / vimp_proto::CHALLENGE_MS);
+        self.out.push((from, vimp_proto::challenge(&salt, flags)));
+    }
+
+    /// Whether HELLO `b` from `from` carries the proof of this or the last window's CHALLENGE, made with the server's
+    /// password (an empty one when it has none). None: it carries no proof at all.
+    fn proof_ok(&self, b: &[u8], from: SocketAddr, now: u64) -> Option<bool> {
+        let raw = Msg::hello_password_raw(b)?;
+        if raw.len() != 33 || raw[0] != vimp_proto::PROOF_MARK {
+            return None;
+        }
+        let pw = if self.cfg.locked() { self.cfg.password.as_deref().unwrap_or("") } else { "" };
+        let w = now / vimp_proto::CHALLENGE_MS;
+        Some([w, w.saturating_sub(1)].iter().any(|&w| vimp_proto::password_proof(&self.salt(from, w), pw)[..] == raw[1..]))
     }
 
     fn unique_name(&self, name: String) -> String {

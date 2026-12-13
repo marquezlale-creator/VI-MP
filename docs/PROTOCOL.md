@@ -336,18 +336,26 @@ not shown to anyone, and needs ACE `command.<name>` unless the command is not re
 - `wire_test.exe`: the C++ side (`client/wire.h`) against a running server, with datagrams dropped
   both ways.
 
-## The password, without sending it
+## The challenge: a proven address, and the password without sending it
 
-(The idea comes from ReVIved-MP; written for VI:MP.) A newer client with a password sends HELLO with an empty
-password field and flag 1. A server with `sv_password` answers CHALLENGE with 16 random bytes (the same ones again,
-for 30 s, if the HELLO comes again: a lost CHALLENGE); the client sends HELLO again with the password field 0xFF and
-then SHA-256("vimp-password-v1" | salt | password), 33 bytes (0xFF never starts text). The server checks it against
-the salt it sent that address, and forgets the salt once it let the player in. So the password never crosses the
-network, a proof seen on it is no good from another address or after 30 s, and wrong proofs count as wrong
-passwords (`server/src/guard.rs`). Compatibility:
-- an older client sends the password in clear: taken while `vimp_password_plain` is on (the default); off, it is
-  told "update vimp.asi";
-- an older server never challenges and answers "this server needs a password": the newer client then sends the
-  password in clear, once;
-- a client with no password that is challenged stops with "this server needs a password".
+(Ideas from ReVIved-MP, a password challenge, and gecko-vimp, a stateless connection cookie; written for VI:MP.)
+A newer client sends HELLO with an empty password field and flag 1. The server answers CHALLENGE: 16 bytes of salt
+and a flags byte (1: this server has a password). The salt is SHA-256 of a secret random per start, the client's
+address and the 30 s window, so the server keeps nothing for an address until it answers: forged addresses fill no
+table, and the 20-byte CHALLENGE is never bigger than the HELLO. The client sends HELLO again with the password field
+0xFF and then SHA-256("vimp-password-v1" | salt | password), 33 bytes (0xFF never starts text), the password being
+the server's when flag 1 is set and empty otherwise. The server makes the salt again for this and the last window
+and compares. So:
+- a client gets a place only once it showed it receives what is sent to its address (a forged address gets one
+  CHALLENGE and nothing else);
+- a player who proved its address cannot be put out by a forged HELLO that starts a new session from it: that HELLO
+  needs a valid proof too;
+- the password never crosses the network, and a proof seen on it is no good from another address or after 60 s;
+  wrong proofs count as wrong passwords (`server/src/guard.rs`).
 
+Compatibility:
+- an older client (no flag) is let in as before, its password in clear, unless `vimp_require_challenge` is on, or
+  `vimp_password_plain` is off on a password server ("update vimp.asi");
+- an older server never challenges; it lets the client in, or answers "this server needs a password", and the newer
+  client then sends the password in clear, once;
+- a client with no password challenged with flag 1 stops with "this server needs a password".

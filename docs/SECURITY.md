@@ -171,9 +171,11 @@ A server answers anyone on the internet, and UDP's source address can be forged.
   forged address cannot make the server send its bigger answer to a victim as often as asked.
 - **HELLO from an address that is not a player** is answered at most 5 times a second per address (10 at once). The
   game repeats it every second, so a real player never notices. The local machine is not limited.
-- **The password never crosses the network** with a current vimp.asi: the server sends a random salt and the
-  game answers with SHA-256 of it and the password (`docs/PROTOCOL.md`). Set `vimp_password_plain off` to refuse
-  older games that would send it in clear.
+- **A game proves its address before it gets a place**, and **the password never crosses the network**: the server
+  sends a salt made of a secret, the address and the time, and the game answers with SHA-256 of it (and of the
+  password, on a password server). A forged address gets one 20-byte answer and nothing else, and cannot put a
+  player out with a forged "new session" HELLO (`docs/PROTOCOL.md`). `vimp_require_challenge on` refuses older games
+  that don't answer; `vimp_password_plain off` refuses those that would send a password in clear.
 - **Passwords**: after 5 wrong ones from one address within a minute, its HELLOs are refused for a minute without
   looking at the password ("too many wrong passwords: wait N s").
 - **MOVE** (a position): at most 60 a second per entity (the game sends 20), 120 at once; more, and positions

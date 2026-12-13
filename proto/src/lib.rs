@@ -70,14 +70,17 @@ pub const VOICE_FROM: u8 = 14;
 pub const VOICE_ACK: u8 = 15;
 /// Server to client: not let in yet, and the text for its screen (playerConnecting deferrals).
 pub const CONNECTING: u8 = 16;
-/// Server to client: this server has a password; answer with its proof, not the password (16 bytes of salt).
+/// Server to client: prove you get what is sent to your address (and, with CH_PASSWORD, that you know the password)
+/// before you get a place: 16 bytes of salt, u8 flags.
 pub const CHALLENGE: u8 = 17;
+/// CHALLENGE flag: this server has a password; the proof is made with it (else with an empty one).
+pub const CH_PASSWORD: u8 = 1;
 /// HELLO flag (a u8 after the session number): I answer a CHALLENGE (so I sent no password in clear).
 pub const HF_CHALLENGE: u8 = 1;
 /// The first byte of a HELLO's password field that holds a proof (then its 32 bytes) instead of a password: text
 /// never starts with it (0xFF is not UTF-8).
 pub const PROOF_MARK: u8 = 0xFF;
-/// How long a CHALLENGE's salt is good for.
+/// A CHALLENGE's salt changes every this many ms; a proof of the current or the last one is taken (30 to 60 s).
 pub const CHALLENGE_MS: u64 = 30_000;
 /// VOICE_ACK flag: a server script muted us, our frames go to no one.
 pub const VA_MUTED: u8 = 1;
@@ -745,19 +748,21 @@ impl Msg {
 
 // ---- server info (the server list and freeroam spawn) ------------------------------------------
 
-/// CHALLENGE: 16 bytes of salt (the idea of a password challenge comes from ReVIved-MP; written for VI:MP).
-pub fn challenge(salt: &[u8; 16]) -> Vec<u8> {
+/// CHALLENGE: 16 bytes of salt, then flags (CH_PASSWORD). Ideas from ReVIved-MP (a password challenge) and
+/// gecko-vimp (a stateless connection cookie); written for VI:MP.
+pub fn challenge(salt: &[u8; 16], flags: u8) -> Vec<u8> {
     let mut b = vec![MAGIC[0], MAGIC[1], CHALLENGE];
     b.extend_from_slice(salt);
+    b.push(flags);
     b
 }
 
-/// The salt of a CHALLENGE, or None if `b` is not one.
-pub fn read_challenge(b: &[u8]) -> Option<[u8; 16]> {
+/// The salt and flags of a CHALLENGE, or None if `b` is not one.
+pub fn read_challenge(b: &[u8]) -> Option<([u8; 16], u8)> {
     if b.len() < 19 || b[..2] != MAGIC || b[2] != CHALLENGE {
         return None;
     }
-    b[3..19].try_into().ok()
+    Some((b[3..19].try_into().ok()?, b.get(19).copied().unwrap_or(0)))
 }
 
 /// The proof of a password for a CHALLENGE's salt: SHA-256("vimp-password-v1" | salt | password). The password
@@ -1151,8 +1156,8 @@ mod tests {
         let salt: [u8; 16] = core::array::from_fn(|i| i as u8);
         let hex: String = password_proof(&salt, "hunter2").iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, "be4652d4584ce2269f8025f776b926c1f5a8315b155a080935ad080694801492");
-        let b = challenge(&salt);
-        assert_eq!(read_challenge(&b), Some(salt));
+        let b = challenge(&salt, CH_PASSWORD);
+        assert_eq!(read_challenge(&b), Some((salt, CH_PASSWORD)));
         assert_eq!(read_challenge(&b[..18]), None);
         let h = Msg::hello_with_flags("Ana", "", &proof_field(&password_proof(&salt, "x")), 9, HF_CHALLENGE);
         assert_eq!(Msg::hello_flags(&h), HF_CHALLENGE);

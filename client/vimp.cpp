@@ -932,10 +932,12 @@ netlost::Watch g_lost;
 uint64_t g_lostAt = 0;  // when we left at the end of the countdown (the box stays a while)
 std::atomic<bool> g_keepAlive{true};
 std::string g_refused;
-// The password (docs/PROTOCOL.md, HELLO): a server with one sends a CHALLENGE and gets the proof of it, never the
-// password; an older server that only asks for it ("this server needs a password") gets it in clear, once asked.
+// The CHALLENGE (docs/PROTOCOL.md): the server sends a salt, we answer with its proof, which shows we get what is
+// sent to our address and, with CH_PASSWORD, that we know the password (never sent itself). An older server that
+// only asks for it ("this server needs a password") gets the password in clear, once asked.
 uint8_t g_salt[16] = {};
 bool g_haveSalt = false;
+bool g_saltNeedsPassword = false;
 bool g_passwordPlain = false;
 std::string g_connecting;  // what the server's scripts show while they decide about us (CONNECTING)
 std::map<uint16_t, Remote> g_remotes;
@@ -1909,19 +1911,22 @@ void onDatagram(const uint8_t* b, size_t n, uint64_t now) {
         }
         break;
     }
-    case CHALLENGE: {  // a password server: our next HELLO carries the proof for this salt, at once
+    case CHALLENGE: {  // our next HELLO carries the proof for this salt, at once
         if (g_myId >= 0 || !g_refused.empty()) break;
         uint8_t salt[16];
         for (auto& x : salt) x = r.get<uint8_t>();
         if (!r.ok) break;
-        if (g_cfg.password.empty()) {
+        const bool needs = r.n && (r.get<uint8_t>() & CH_PASSWORD);
+        if (needs && g_cfg.password.empty()) {
             g_refused = "this server needs a password";
             logf("refused: %s (set password= in vimp.ini)", g_refused.c_str());
             break;
         }
-        if (!g_haveSalt || std::memcmp(salt, g_salt, sizeof salt) != 0) logf("password: the server challenges; answering with the proof");
+        if (!g_haveSalt || std::memcmp(salt, g_salt, sizeof salt) != 0)
+            logf("challenge: answering with the proof%s", needs ? " of the password" : "");
         std::memcpy(g_salt, salt, sizeof salt);
         g_haveSalt = true;
+        g_saltNeedsPassword = needs;
         g_lastHello = 0;
         break;
     }
@@ -5601,8 +5606,8 @@ void tickBody() {
         for (char c : g_installKey) w.put<uint8_t>(static_cast<uint8_t>(c));
         // The password field: the proof of the server's CHALLENGE, or (an older server asked) the password, or
         // nothing until the server says which. Then the session number and our flags.
-        if (g_haveSalt && !g_cfg.password.empty()) {
-            auto proof = sha::passwordProof(g_salt, g_cfg.password);
+        if (g_haveSalt) {
+            auto proof = sha::passwordProof(g_salt, g_saltNeedsPassword ? g_cfg.password : std::string());
             w.put<uint8_t>(33);
             w.put<uint8_t>(PROOF_MARK);
             for (uint8_t x : proof) w.put<uint8_t>(x);

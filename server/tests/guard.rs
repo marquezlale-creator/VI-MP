@@ -264,20 +264,73 @@ mod password_challenge {
     fn a_proof_is_no_good_from_another_address_or_after_its_salt_expired() {
         let mut core = locked(false);
         let hello = |field: &[u8]| Msg::hello_with_flags("Mal", "", field, 42, vimp_proto::HF_CHALLENGE);
+        let salt_of = |core: &mut Core| core.take_out().iter().find_map(|o| vimp_proto::read_challenge(&o.1)).expect("challenged");
         core.on_datagram(from(4, 1), &hello(&[]), 0);
-        let salt = core.take_out().iter().find_map(|o| vimp_proto::read_challenge(&o.1)).expect("challenged");
+        let (salt, flags) = salt_of(&mut core);
+        assert_eq!(flags, vimp_proto::CH_PASSWORD);
         let proof = vimp_proto::proof_field(&vimp_proto::password_proof(&salt, "hunter2"));
         // Seen on the network and replayed from elsewhere: refused.
         core.on_datagram(from(5, 1), &hello(&proof), 10);
         assert_eq!(refusals(&mut core), vec!["wrong password".to_string()]);
-        // From its own address, too late: refused; in time: in.
-        core.on_datagram(from(4, 1), &hello(&proof), vimp_proto::CHALLENGE_MS + 1);
+        // From its own address, two windows later: refused; with a fresh salt: in.
+        core.on_datagram(from(4, 1), &hello(&proof), 2 * vimp_proto::CHALLENGE_MS + 1);
         assert_eq!(refusals(&mut core), vec!["wrong password".to_string()]);
-        core.on_datagram(from(4, 1), &hello(&[]), vimp_proto::CHALLENGE_MS + 2);
-        let salt = core.take_out().iter().find_map(|o| vimp_proto::read_challenge(&o.1)).expect("challenged again");
+        core.on_datagram(from(4, 1), &hello(&[]), 2 * vimp_proto::CHALLENGE_MS + 2);
+        let (salt, _) = salt_of(&mut core);
         let proof = vimp_proto::proof_field(&vimp_proto::password_proof(&salt, "hunter2"));
-        core.on_datagram(from(4, 1), &hello(&proof), vimp_proto::CHALLENGE_MS + 3);
+        core.on_datagram(from(4, 1), &hello(&proof), 2 * vimp_proto::CHALLENGE_MS + 3);
         assert_eq!(core.player_names().len(), 1);
+    }
+
+    #[test]
+    fn a_forged_address_gets_no_place_and_cannot_put_a_player_out() {
+        let mut core = Core::new(Config::default());
+        // A newer client from a forged address: only a 20-byte CHALLENGE goes there, no place is taken.
+        let forged = Msg::hello_with_flags("Ghost", "", &[], 9, vimp_proto::HF_CHALLENGE);
+        for port in 0..50u16 {
+            core.on_datagram(from(9, 2000 + port), &forged, 0);
+        }
+        let out = core.take_out();
+        assert!(out.iter().all(|o| vimp_proto::read_challenge(&o.1).is_some() && o.1.len() <= forged.len()));
+        assert!(core.player_names().is_empty());
+        // A real player proves its address and joins.
+        let (mut c, mut sent) = (client("Ana", None), Vec::new());
+        talk(&mut core, &mut c, from(10, 1), &mut sent);
+        assert!(c.id.is_some());
+        // Someone forges a HELLO for a new session from Ana's address: with no proof it is ignored...
+        core.on_datagram(from(10, 1), &Msg::hello_with_session("Ana", "", "", 777), 60_000);
+        core.on_datagram(from(10, 1), &Msg::hello_with_flags("Ana", "", &[0xFF; 33], 778, vimp_proto::HF_CHALLENGE), 60_001);
+        assert_eq!(core.player_names().len(), 1, "Ana is still in");
+        assert!(core.log.iter().any(|l| l.contains("without a valid proof")));
+        // ...while Ana's own game, starting over, proves it again and gets a new session.
+        let mut again = client("Ana", None);
+        let (mut sent2, now) = (Vec::new(), 61_000);
+        for step in 0..10u64 {
+            for d in again.tick(now + step * 1100) {
+                sent2.push(d.clone());
+                core.on_datagram(from(10, 1), &d, now + step * 1100);
+            }
+            for (to, d) in core.take_out() {
+                if to == from(10, 1) {
+                    again.on_datagram(&d, now + step * 1100);
+                }
+            }
+            if again.id.is_some() {
+                break;
+            }
+        }
+        assert!(again.id.is_some(), "{:?}", core.log.iter().rev().take(4).collect::<Vec<_>>());
+        assert!(core.log.iter().any(|l| l.contains("reconnecting")));
+    }
+
+    #[test]
+    fn vimp_require_challenge_refuses_older_clients() {
+        let mut core = Core::new(Config { require_challenge: true, ..Config::default() });
+        core.on_datagram(from(11, 1), &Msg::hello_with_session("Old", "", "", 5), 0);
+        assert_eq!(refusals(&mut core), vec!["update vimp.asi".to_string()]);
+        let (mut c, mut sent) = (client("New", None), Vec::new());
+        talk(&mut core, &mut c, from(12, 1), &mut sent);
+        assert!(c.id.is_some());
     }
 
     #[test]
