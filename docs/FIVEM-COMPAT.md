@@ -292,7 +292,8 @@ There are 388 that do not depend on GTA V, and VI:MP has 122. The missing ones f
 | NUI and DUI | Section 7 |
 | Mumble | Section 8 |
 | Timecycles, runtime textures, fonts, handling, doors (the `gta5` ones) | Research. They touch game memory |
-| Commerce (`DoesPlayerOwnSku`...), Discord, `GetPlayerGuid` | Do not apply. They can stay as functions that answer "no" |
+| Commerce (`DoesPlayerOwnSku`...), `GetPlayerGuid` | Do not apply. They can stay as functions that answer "no" |
+| Discord status (`SetRichPresence`, `SetDiscordAppId`, `SetDiscordRichPresence*`) | Done: the launcher shows it in Discord (DISCORD.md) |
 
 ## 5. State bags
 

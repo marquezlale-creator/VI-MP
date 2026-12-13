@@ -86,6 +86,11 @@ in `server.cfg`); versions without it never contact the masterlist.
   IP address and lists it, with those fields, for anyone to see. `sv_masterUrl` in `server.cfg` sends it to another
   `http(s)://` address instead.
 
+- **Discord status**, only with a Discord application id (the server's `SetDiscordAppId` or `discord_app_id` in
+  `config.ini`) and the Discord app running: `vimp play --wait` writes to Discord's local pipe on the same PC what
+  the player is doing (docs/DISCORD.md). The server's address only with `discord_show_server 1`; `discord 0` turns
+  it off.
+
 Nothing else is contacted: no analytics, no telemetry, no crash reporting, no accounts.
 
 ### Mod loading into the game

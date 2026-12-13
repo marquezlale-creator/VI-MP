@@ -5607,6 +5607,7 @@ void tickBody() {
         st.lost = g_lost.dropped;
         st.server = g_cfg.server;
         st.players = static_cast<int>(g_remotes.size());
+        st.presence = scripts::presence();
         FILETIME ft;
         GetSystemTimeAsFileTime(&ft);
         st.unixMs = ((static_cast<uint64_t>(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) / 10000) - 11644473600000ull;

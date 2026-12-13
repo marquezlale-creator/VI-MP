@@ -25,6 +25,9 @@ mod update;
 #[cfg(windows)]
 mod nui;
 mod gamestatus;
+// Used by `vimp play --wait`, which runs on Windows; its tests run everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod discord;
 #[cfg(windows)]
 mod window;
 
@@ -1261,20 +1264,37 @@ fn cmd_play(ctx: &Ctx, a: &mut Args) -> ExitCode {
         }
         println!("started {} (pid {}), log {}", rt.label(), child.id(), log.display());
         if wait {
-            // While it runs: each change of the game's state (gamestatus.rs), as it says it.
+            // While it runs: each change of the game's state (gamestatus.rs), as it says it, and the player's
+            // Discord status (discord.rs; nothing without an application id, off with discord=0).
             let mut said = String::new();
+            let dcfg = discord::Settings {
+                off: ctx.get("discord").is_some_and(|v| is_off(&v)),
+                app: ctx.get("discord_app_id").unwrap_or_default(),
+                show_server: ctx.get("discord_show_server").is_some_and(|v| !is_off(&v) && !v.trim().is_empty()),
+            };
+            let mut presence = (!dcfg.off).then(|| discord::Presence::start(|l| println!("{l}")));
+            let mut joined_s = 0u64;
             let code = loop {
                 match child.try_wait() {
                     Ok(Some(s)) => break ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
                     Ok(None) => {}
                     Err(e) => break fail(e.to_string()),
                 }
-                if let Some((st, true)) = gamestatus::read(&rt.mods, now_ms()) {
-                    let l = gamestatus::line(&st);
+                let fresh = gamestatus::read(&rt.mods, now_ms()).filter(|r| r.1).map(|r| r.0);
+                if let Some(st) = &fresh {
+                    let l = gamestatus::line(st);
                     if l != said {
                         println!("game: {l}");
                         said = l;
                     }
+                }
+                if let Some(p) = presence.as_mut() {
+                    match fresh.as_ref().map(|s| s.state.as_str()) {
+                        Some("connected") if joined_s == 0 => joined_s = now_ms() / 1000,
+                        Some("connected") => {}
+                        _ => joined_s = 0,
+                    }
+                    p.set(discord::wanted(fresh.as_ref(), &dcfg, joined_s));
                 }
                 std::thread::sleep(Duration::from_millis(500));
             };

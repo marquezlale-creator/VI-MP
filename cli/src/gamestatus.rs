@@ -16,6 +16,8 @@ pub struct GameStatus {
     pub id: i32,
     pub players: u32,
     pub t_ms: u64,
+    /// What the server's scripts asked to show in Discord (`rp_<key>=` lines: text, app, asset...; discord.rs).
+    pub presence: std::collections::BTreeMap<String, String>,
 }
 
 pub fn parse(text: &str) -> Option<GameStatus> {
@@ -29,7 +31,11 @@ pub fn parse(text: &str) -> Option<GameStatus> {
             "id" => s.id = v.parse().unwrap_or(-1),
             "players" => s.players = v.parse().unwrap_or(0),
             "t" => s.t_ms = v.parse().unwrap_or(0),
-            _ => {}
+            _ => {
+                if let Some(key) = k.strip_prefix("rp_") {
+                    s.presence.insert(key.to_string(), v.to_string());
+                }
+            }
         }
     }
     (!s.state.is_empty()).then_some(s)

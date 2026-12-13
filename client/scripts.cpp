@@ -1472,6 +1472,21 @@ int h_nui_reply(lua_State* L) {
     nui::reply(static_cast<uint32_t>(luaL_checkinteger(L, 1)), std::string(s, n));
     return 0;
 }
+// ---- Discord status (SetRichPresence, SetDiscordAppId...): the launcher shows it (status.h, cli/src/discord.rs) ----
+std::map<std::string, std::string> g_presence;
+int h_rich_presence(lua_State* L) {
+    static const char* const keys[] = {"text", "app", "asset", "asset_text", "small", "small_text", "button1", "button2"};
+    const std::string key = luaL_checkstring(L, 1);
+    bool known = false;
+    for (const char* k : keys) known = known || key == k;
+    if (!known) return 0;
+    size_t n = 0;
+    const char* v = lua_tolstring(L, 2, &n);
+    if (!v || n == 0) g_presence.erase(key);
+    else g_presence[key] = std::string(v, n < 256 ? n : 256);
+    return 0;
+}
+
 int h_nui_has_page(lua_State* L) {
     lua_pushboolean(L, nui::hasPage(vmOf(L)->name));
     return 1;
@@ -1633,7 +1648,7 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"voice", h_voice}, {"voice_ptt", h_voice_ptt}, {"voice_talking", h_voice_talking},
         {"key_mapping", h_key_mapping}, {"raw_keymap", h_raw_keymap}, {"kvp_get", h_kvp_get}, {"kvp_set", h_kvp_set},
         {"nui_message", h_nui_message}, {"nui_focus", h_nui_focus}, {"nui_reply", h_nui_reply},
-        {"nui_has_page", h_nui_has_page}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"spawn_result", h_spawn_result},
+        {"nui_has_page", h_nui_has_page}, {"rich_presence", h_rich_presence}, {"spawn_vehicle", h_spawn_vehicle}, {"give_weapon", h_give_weapon}, {"spawn_result", h_spawn_result},
         {"delete_entity", h_delete_entity}, {"ground_z", h_ground_z}, {"entity_model", h_entity_model},
     };
     lua_newtable(L);
@@ -1969,6 +1984,7 @@ void reset() {
     g_heldStart.clear();
     g_convars.clear();
     g_states.clear();
+    g_presence.clear();
     g_latent = false;
     g_latentOut.clear();
     g_latentIn.clear();
@@ -1976,5 +1992,6 @@ void reset() {
 
 size_t running() { return g_vms.size(); }
 std::string lastError() { return g_lastError; }
+const std::map<std::string, std::string>& presence() { return g_presence; }
 
 }  // namespace scripts

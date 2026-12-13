@@ -23,5 +23,15 @@ int main() {
     check(status::text(s).find("state=refused\ndetail=wrong password\n") == 0, "refused wins over connected");
     s.lost = true;
     check(status::text(s).find("state=lost\n") == 0, "lost first");
+    s.lost = false;
+    s.refused.clear();
+    s.presence["text"] = "Driving\naround";
+    s.presence["app"] = "1234";
+    s.presence["bad key"] = "x";
+    s.presence["asset"] = "";
+    const std::string t = status::text(s);
+    check(t.find("rp_app=1234\nrp_text=Driving around\n") != std::string::npos && t.find("bad") == std::string::npos &&
+              t.find("rp_asset") == std::string::npos,
+          "rich presence lines: one line each, words only, empty left out");
     return g_fail ? 1 : 0;
 }

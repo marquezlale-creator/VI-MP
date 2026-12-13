@@ -5,6 +5,7 @@
 // Everything here runs on the game's script thread (natives need it): vimp.cpp calls in from tick().
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -58,5 +59,7 @@ std::vector<uint8_t> helloCache();
 // For the debug overlay: how many resources run, and the last error.
 size_t running();
 std::string lastError();
+// What the scripts asked to show as the player's Discord status (SetRichPresence...; status.h's presence).
+const std::map<std::string, std::string>& presence();
 
 }  // namespace scripts

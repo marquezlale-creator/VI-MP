@@ -705,6 +705,28 @@ if not IS_SERVER then
 	function SetAudioSubmixEffectParamFloat() end
 	function SetAudioSubmixOutputVolumes() end
 
+	-- The player's Discord status: what the launcher shows in Discord while the game runs (cli/src/discord.rs).
+	-- SetDiscordAppId picks the server's own Discord application (its images); without one the launcher uses
+	-- VI:MP's, or shows nothing. Buttons take http(s) links only.
+	local function presence(key, value)
+		if host.rich_presence then host.rich_presence(key, value ~= nil and tostring(value) or nil) end
+	end
+	function SetRichPresence(text) presence("text", text) end
+	function SetDiscordAppId(id) presence("app", id) end
+	function SetDiscordRichPresenceAsset(name) presence("asset", name) end
+	function SetDiscordRichPresenceAssetText(text) presence("asset_text", text) end
+	function SetDiscordRichPresenceAssetSmall(name) presence("small", name) end
+	function SetDiscordRichPresenceAssetSmallText(text) presence("small_text", text) end
+	function SetDiscordRichPresenceAction(index, label, url)
+		local i = tonumber(index)
+		if i ~= 0 and i ~= 1 then return end
+		if label and url and tostring(url):match("^https?://") then
+			presence("button" .. (i + 1), tostring(label) .. "\t" .. tostring(url))
+		else
+			presence("button" .. (i + 1), nil)
+		end
+	end
+
 	-- NUI: the resource's `ui_page` in a browser over the game (vimp.exe's WebView2, client/nui.cpp).
 	-- SendNUIMessage reaches the page as a `message` event; the page's fetch('https://<resource>/<name>', body)
 	-- calls the RegisterNUICallback of that name, with the body decoded as JSON and a function that answers it.
