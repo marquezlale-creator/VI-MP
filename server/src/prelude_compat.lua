@@ -306,6 +306,17 @@ if IS_SERVER then
 		return o
 	end
 	NetworkGetFirstEntityOwner = NetworkGetEntityOwner
+	-- A vehicle made by the server: everyone near sees it and the nearest player's game drives it. The model is the
+	-- game's 64-bit key, or its name ('adder'); a GTA V name hash (GetHashKey) is not a GTA VI model. Returns its
+	-- network id at once; it stays until DeleteEntity or its resource stops. (gecko-vimp's and SixM's idea.)
+	function CreateVehicle(model, x, y, z, heading)
+		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading = x.x, x.y, x.z, y end
+		return host.create_vehicle(model, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0)
+	end
+	function CreateVehicleServerSetter(model, _, x, y, z, heading) return CreateVehicle(model, x, y, z, heading) end
+	function DeleteEntity(ent) host.delete_made(tonumber(ent) or 0) end
+	DeleteVehicle = DeleteEntity
+	function GetModelKey(name) return host.model_key(tostring(name)) end
 	-- FiveM: 0 none, 1 ped, 2 vehicle, 3 object. A player's entity and other peds are peds.
 	function GetEntityType(ent)
 		local k = host.entity_kind(tonumber(ent) or 0)

@@ -23,6 +23,7 @@ pub mod sim;
 pub mod sha256;
 pub mod joincode;
 pub mod identity;
+pub mod model;
 mod timeline;
 pub use timeline::Timeline;
 

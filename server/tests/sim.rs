@@ -1118,6 +1118,41 @@ mod handover {
         }
     }
 
+    /// A vehicle a server script made (CreateVehicle) beside two players: both see it, the nearest drives it, and
+    /// deleting it takes it from everyone.
+    #[test]
+    fn a_vehicle_a_script_made_is_seen_driven_by_the_nearest_and_deleted() {
+        let mut w = World::new(Conditions::bad(0.05), 51);
+        let (a, b) = (w.add("Ana"), w.add("Beto"));
+        w.cl[a].hello_vehicles();
+        w.cl[b].hello_vehicles();
+        let walk = |w: &mut World| {
+            w.walk(a, at(0.0));
+            w.walk(b, at(20.0));
+        };
+        w.run(1500, walk);
+        let net = vimp_server::SCRIPT_ID_FIRST + 7;
+        let model = vimp_proto::model::model_key("adder");
+        assert!(w.core.create_script_vehicle(net, model, [3.0, 0.0, 0.0], 1.0, 0));
+        assert!(!w.core.create_script_vehicle(net, model, [3.0, 0.0, 0.0], 1.0, 0), "the id is taken");
+        assert!(!w.core.create_script_vehicle(5, model, [3.0, 0.0, 0.0], 1.0, 0), "not a script's id");
+        let ida = w.id(a);
+        w.run(4000, |w| {
+            walk(w);
+            if w.now % 50 == 0 && w.cl[a].driving.contains_key(&net) {
+                let l = w.local(a);
+                w.cl[a].send_vehicle_move(net, at(3.5), l);
+            }
+        });
+        assert_eq!(w.core.vehicle_owner(net).map(|o| o.0), Some(ida), "the nearest drives it: {:?}", w.core.log);
+        let rb = w.cl[b].remotes.get(&net).expect("Beto sees it");
+        assert_eq!(read_appearance(&rb.nodes[&NODE_APPEARANCE].1).map(|m| m.0), Some(model));
+        assert!(w.core.delete_script_entity(net));
+        w.run(2000, walk);
+        assert!(!w.cl[b].remotes.contains_key(&net), "gone for everyone");
+        assert!(!w.core.delete_script_entity(5), "only a script's");
+    }
+
     /// Players (that take vehicles) at the given x, and A's car (claimed, at x 1) driven by A.
     fn setup(cond: Conditions, seed: u64, xs: &[f32]) -> (World, Vec<usize>, u16) {
         let mut w = World::new(cond, seed);

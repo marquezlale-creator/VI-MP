@@ -540,3 +540,14 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 7. **The game's natives as they are.** GTA VI's names in CamelCase and GTA VI's arguments, with no GTA V or RedM
    aliases, at least for now; see "As in the game" in section 4. What the engine needs on top is done by
    `vimp.asi` underneath. The GTA V-named functions proposed above (`CreatePed`, `AddBlipForCoord`...) wait.
+
+## Server-made vehicles (2026-12-13)
+
+Server scripts may call `CreateVehicle(model, x, y, z, heading)` (also `CreateVehicleServerSetter`): the model is
+GTA VI's 64-bit key or its name (`'adder'`; `GetModelKey(name)` gives the key: the low 64 bits of MurmurHash3 of the
+lower-case name, found by Kerosene), not a GTA V `GetHashKey`. It returns a network id at once (60000 and up); the
+server keeps the vehicle still where it was made, everyone near sees it as any other car, and the nearest player
+whose game takes vehicles drives it (as a car left behind). It stays until `DeleteEntity`, or until its resource
+stops. Ideas from gecko-vimp and SixM. The server side is tested with protocol clients; the copy and the take-over in
+the game use the client's existing car machinery.
+

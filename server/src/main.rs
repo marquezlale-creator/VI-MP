@@ -409,6 +409,14 @@ fn handle_out(s: &mut Scripts, core: &mut Core) {
                         log(&format!("SetPlayerRoutingBucket: no player {id}"));
                     }
                 }
+                Out::CreateVehicle { net, model, pos, heading } => {
+                    if !core.create_script_vehicle(net, model, pos, heading, 0) {
+                        log(&format!("CreateVehicle: id {net} could not be made"));
+                    }
+                }
+                Out::DeleteEntity { net } => {
+                    core.delete_script_entity(net);
+                }
                 Out::EntityBucket { net, bucket } => {
                     if !core.set_entity_routing_bucket(net, bucket) {
                         log(&format!("SetEntityRoutingBucket: no entity {net}"));

@@ -112,7 +112,7 @@ a real server and bots in CI); `THIRD_PARTY.md` lists where each idea came from.
    this repository does not run. Done instead: join codes (an address as 10 characters, `vimp code`) and UPnP.
 4. **Signed masterlist heartbeats** (sixm, gecko-vimp): they need a change to the masterlist service. Signed
    updates are ready and off until the owners make a release key (`docs/UPDATES.md`).
-5. **Server-made entities** (`CreateVehicle` on the server; gecko-vimp, SixM): a game has to make them on the
-   server's word, which needs client work tested in the game.
+5. **Server-made peds and objects**: vehicles are done (`CreateVehicle` on the server, FIVEM-COMPAT.md); peds and
+   objects need client work the game has to test.
 6. **Client gameplay** that only the game can test: races, Discord Rich Presence (needs a registered Discord application) and language
    packs for the launcher.

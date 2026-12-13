@@ -135,6 +135,9 @@ pub const SEAT_HOLD_MS: u64 = 10_000;
 /// After a jack, how long the player pulled out may still name that seat in its VEHICLE node (its game takes a
 /// moment to get its ped out) without taking it back.
 pub const JACK_HOLD_MS: u64 = 6_000;
+/// Network ids from here up to deferral::TEMP_IDS are the scripts' (server CreateVehicle): the runtime gives one at
+/// once, as FiveM does, and players and claims never get one.
+pub const SCRIPT_ID_FIRST: u16 = 60_000;
 /// A vehicle the server keeps (its owner left, no one near could take it) goes after this long.
 pub const KEPT_MS: u64 = 300_000;
 
@@ -456,6 +459,9 @@ struct Entity {
     bucket: i32,
     /// Its owner's MOVEs, rate limited (MOVE_RATE).
     moves: combat::Bucket,
+    /// Made by a server script (CreateVehicle): it stays until the script deletes it (or its resource stops), even
+    /// with no one near.
+    scripted: bool,
 }
 
 impl Entity {
@@ -478,6 +484,7 @@ impl Entity {
             kept_since: None,
             bucket: entities::DEFAULT_BUCKET,
             moves: combat::Bucket::new(MOVE_BURST),
+            scripted: false,
         }
     }
 }
@@ -1075,7 +1082,7 @@ impl Core {
     /// Network ids are shared by players and entities: a player's entity has its id.
     fn free_id(&mut self) -> u16 {
         loop {
-            self.next_id = if self.next_id >= deferral::TEMP_IDS - 1 { 1 } else { self.next_id + 1 };
+            self.next_id = if self.next_id >= SCRIPT_ID_FIRST - 1 { 1 } else { self.next_id + 1 };
             if !self.entities.contains_key(&self.next_id) && !self.players.contains_key(&self.next_id) {
                 return self.next_id;
             }
@@ -2233,6 +2240,35 @@ impl Core {
         }
     }
 
+    /// A vehicle a server script made (CreateVehicle), with id `net` (SCRIPT_ID_FIRST and up): the server keeps it
+    /// still where it was made, everyone near sees it, and the nearest player who takes vehicles drives it
+    /// (`rebalance_vehicles`), as a car left behind. The idea comes from gecko-vimp and SixM. False if `net` is not a
+    /// script's id or is taken.
+    pub fn create_script_vehicle(&mut self, net: u16, model: u64, pos: [f32; 3], heading: f32, bucket: i32) -> bool {
+        if !(SCRIPT_ID_FIRST..deferral::TEMP_IDS).contains(&net) || self.entities.contains_key(&net) || !pos.iter().all(|c| c.is_finite()) {
+            return false;
+        }
+        let mut nodes = BTreeMap::new();
+        nodes.insert(vimp_proto::NODE_APPEARANCE, (1, vimp_proto::appearance(model, 0)));
+        let mut e = Entity::new(0, ENTITY_VEHICLE, nodes);
+        e.pose = Some((self.now as u32, Pose { pos, heading, ..Default::default() }));
+        e.kept_since = Some(self.now);
+        e.scripted = true;
+        e.bucket = bucket;
+        self.entities.insert(net, e);
+        self.log.push(format!("vehicle {net}: made by a script (model 0x{model:016X}) at {:.1} {:.1} {:.1}", pos[0], pos[1], pos[2]));
+        true
+    }
+
+    /// A script deletes an entity it made. False if it was not a script's.
+    pub fn delete_script_entity(&mut self, net: u16) -> bool {
+        if !self.entities.get(&net).is_some_and(|e| e.scripted) {
+            return false;
+        }
+        self.remove_entity(net);
+        true
+    }
+
     fn remove_entity(&mut self, net: u16) {
         self.entities.remove(&net);
         for p in self.players.values_mut() {
@@ -2274,7 +2310,7 @@ impl Core {
         for net in owned {
             let e = &self.entities[&net];
             match e.pose {
-                Some((_, pose)) if e.kind == ENTITY_VEHICLE && anyone => {
+                Some((_, pose)) if e.kind == ENTITY_VEHICLE && (anyone || e.scripted) => {
                     let to = self.nearest_capable(pose.pos, &[]).unwrap_or(0);
                     self.hand_over(net, to, blob::OWNER_LEFT);
                 }
@@ -2640,7 +2676,7 @@ impl Core {
         let old: Vec<u16> = self
             .entities
             .iter()
-            .filter(|(_, e)| e.owner == 0 && e.kept_since.is_some_and(|t| now.saturating_sub(t) > KEPT_MS))
+            .filter(|(_, e)| e.owner == 0 && !e.scripted && e.kept_since.is_some_and(|t| now.saturating_sub(t) > KEPT_MS))
             .map(|(&n, _)| n)
             .collect();
         for net in old {

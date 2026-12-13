@@ -56,6 +56,10 @@ pub enum Out {
     PlayerBucket { id: u16, bucket: i32 },
     /// SetEntityRoutingBucket (network id).
     EntityBucket { net: u16, bucket: i32 },
+    /// CreateVehicle on the server: a vehicle with this (script) network id, model key, place and heading.
+    CreateVehicle { net: u16, model: u64, pos: [f32; 3], heading: f32 },
+    /// DeleteEntity of an entity a script made (or its resource stopped).
+    DeleteEntity { net: u16 },
     /// `start`, `stop`, `restart`, `ensure` or `refresh` (`name` is None for refresh), already
     /// allowed by the access lists. main.rs runs it once the script that asked has returned: a
     /// resource may restart itself with ExecuteCommand, so its Lua state cannot be closed mid-call.
@@ -184,6 +188,9 @@ struct Host {
     kvp_flushed: Option<Instant>,
     /// The resources' database (`db`, oxmysql's surface); None: off.
     db: Option<crate::db::Db>,
+    /// Entities server scripts made (CreateVehicle), by network id: the resource that made each.
+    made: BTreeMap<u16, String>,
+    next_made: u16,
 }
 
 /// Server KVP is written at most this often (and when a resource stops, and on `quit`).
@@ -396,6 +403,49 @@ impl Runtime {
                 Ok(true)
             })?,
         )?;
+        let (h, r) = (host.clone(), res.clone());
+        t.set(
+            "create_vehicle",
+            lua.create_function(move |_, (model, x, y, z, heading): (Value, f32, f32, f32, f32)| {
+                let model = match model {
+                    Value::String(s) => vimp_proto::model::model_key(&s.to_string_lossy()),
+                    Value::Integer(i) => i as u64,
+                    Value::Number(n) => n as i64 as u64,
+                    _ => return Ok(0),
+                };
+                let mut h = h.lock().unwrap();
+                // A free script id (SCRIPT_ID_FIRST..TEMP_IDS), given at once.
+                let span = crate::deferral::TEMP_IDS - crate::SCRIPT_ID_FIRST;
+                let mut net = None;
+                for _ in 0..span {
+                    h.next_made = if h.next_made < crate::SCRIPT_ID_FIRST || h.next_made >= crate::deferral::TEMP_IDS - 1 {
+                        crate::SCRIPT_ID_FIRST
+                    } else {
+                        h.next_made + 1
+                    };
+                    if !h.made.contains_key(&h.next_made) {
+                        net = Some(h.next_made);
+                        break;
+                    }
+                }
+                let Some(net) = net else { return Ok(0) };
+                h.made.insert(net, r.clone());
+                h.out.push(Out::CreateVehicle { net, model, pos: [x, y, z], heading });
+                Ok(net as i64)
+            })?,
+        )?;
+        let h = host.clone();
+        t.set(
+            "delete_made",
+            lua.create_function(move |_, net: u16| {
+                let mut h = h.lock().unwrap();
+                if h.made.remove(&net).is_some() {
+                    h.out.push(Out::DeleteEntity { net });
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set("model_key", lua.create_function(|_, name: String| Ok(vimp_proto::model::model_key(&name) as i64))?)?;
         let (h, r) = (host.clone(), res.clone());
         t.set(
             "db_submit",
@@ -881,6 +931,12 @@ impl Runtime {
         {
             let mut h = self.host.lock().unwrap();
             h.kvp.unload(name);
+            // What it made goes with it (the idea comes from SixM).
+            let mine: Vec<u16> = h.made.iter().filter(|(_, r)| r.as_str() == name).map(|(&n, _)| n).collect();
+            for net in mine {
+                h.made.remove(&net);
+                h.out.push(Out::DeleteEntity { net });
+            }
             h.commands.retain(|_, (r, _)| r != name);
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut h.command_aces).into_iter().partition(|(r, _, _)| r == name);
             h.command_aces = rest;
@@ -1886,6 +1942,26 @@ mod tests {
         rt.net_event(4, "ids", &luaval_args(""));
         let p = prints(&mut rt);
         assert!(p.iter().any(|l| l.contains("vimpkey:0123456789abcdef0123456789abcdef01234567") && l.contains("admin true")), "{p:#?}");
+    }
+
+    #[test]
+    fn server_scripts_make_vehicles_and_their_resource_takes_them_away() {
+        let root = tmp("mkveh");
+        let r = res(&root, "cars", &[("fxmanifest.lua", "fx_version 'cerulean'\nserver_script 's.lua'\n"), ("s.lua", "local a = CreateVehicle('adder', 1.0, 2.0, 3.0, 90.0)\nlocal b = CreateVehicle(0x32EDCFD0174003E8, vector3(4.0, 5.0, 6.0), 0.0)\nprint('made ' .. a .. ' ' .. b .. ' key ' .. string.format('%x', GetModelKey('a_m_m_aa_bigshot_beachpop_mixed_high_00')))\nRegisterNetEvent('rm', function() DeleteEntity(a) end)\n")]);
+        let mut rt = Runtime::new(HashMap::new());
+        rt.start(&r).unwrap();
+        let out = rt.take_out();
+        let made: Vec<(u16, u64, [f32; 3])> = out.iter().filter_map(|o| if let Out::CreateVehicle { net, model, pos, .. } = o { Some((*net, *model, *pos)) } else { None }).collect();
+        assert_eq!(made.len(), 2);
+        assert!(made.iter().all(|m| m.0 >= crate::SCRIPT_ID_FIRST));
+        assert_eq!(made[0].1, vimp_proto::model::model_key("adder"));
+        assert_eq!((made[1].1, made[1].2), (0x32ED_CFD0_1740_03E8, [4.0, 5.0, 6.0]));
+        assert!(out.iter().any(|o| matches!(o, Out::Print(p) if p.contains(&format!("made {} {}", made[0].0, made[1].0)) && p.contains("key 32edcfd0174003e8"))), "{out:?}");
+        rt.net_event(1, "rm", &luaval_args(""));
+        assert!(rt.take_out().iter().any(|o| matches!(o, Out::DeleteEntity { net } if *net == made[0].0)));
+        rt.stop("cars");
+        let gone: Vec<u16> = rt.take_out().iter().filter_map(|o| if let Out::DeleteEntity { net } = o { Some(*net) } else { None }).collect();
+        assert_eq!(gone, vec![made[1].0], "what is left goes with the resource");
     }
 
     #[test]
