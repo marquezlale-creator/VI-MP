@@ -180,6 +180,8 @@ A server answers anyone on the internet, and UDP's source address can be forged.
   looking at the password ("too many wrong passwords: wait N s").
 - **MOVE** (a position): at most 60 a second per entity (the game sends 20), 120 at once; more, and positions
   farther than 100 km from the map's origin, are dropped, since each is relayed to everyone near.
+- **Impossible jumps** of a player's own position (over 250 m/s and 50 m, outside 3 s after joining or a respawn)
+  are counted and logged, once a minute per player, not refused: a script's teleport looks the same.
 - **A game that pings but never acks** the reliable lane is put out ("network overflow") once 65 536 items wait for
   it, instead of the server keeping and resending them for good.
 - **Resource pages (NUI)**: the local socket between the game and the page window takes only the window the game

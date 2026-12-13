@@ -93,6 +93,12 @@ pub const MOVE_RATE: f64 = 60.0;
 pub const MOVE_BURST: f64 = 120.0;
 /// A position farther than this from the map's origin on any axis (metres) is not a place: such a MOVE is dropped.
 pub const MAX_COORD: f32 = 100_000.0;
+/// A player's own position that moved faster than this (m/s) since its last one is logged as a jump: a teleport a
+/// script made, or a cheat. Nothing is refused (a server-side teleport would be too). (Idea from SixM's movement check.)
+pub const JUMP_SPEED: f32 = 250.0;
+/// After a respawn or the first pose, jumps are not counted for this long.
+pub const JUMP_GRACE_MS: u64 = 3_000;
+
 /// Reliable items one player may leave unacked before it is put out: a client that pings but never acks would
 /// otherwise make the server keep (and resend) everything for it for good. Far above a big resource download.
 pub const MAX_UNACKED: usize = 65_536;
@@ -332,6 +338,10 @@ struct Player {
     /// vimp_record: its file (under records/), and when its last row was written.
     rec_file: Option<String>,
     rec_last: u64,
+    /// Its last own pose (time, position), until when jumps are not counted (a respawn), and when one was last logged.
+    last_own: Option<(u32, [f32; 3])>,
+    jump_grace_until: u64,
+    jump_logged: u64,
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -558,6 +568,8 @@ pub struct Core {
     pub guard: guard::Guard,
     /// MOVEs dropped: past MOVE_RATE, or at no real place.
     pub moves_dropped: u64,
+    /// Players' own positions that moved faster than JUMP_SPEED (logged, not refused).
+    pub jumps: u64,
     /// When vehicles with no driver were last looked at (VEHICLE_REBALANCE_MS).
     rebalanced_at: u64,
     /// When each player's PvP state was last looked at.
@@ -650,6 +662,7 @@ impl Core {
             record_out: Vec::new(),
             guard: guard::Guard::default(),
             moves_dropped: 0,
+            jumps: 0,
             rebalanced_at: 0,
             pvp_told_at: 0,
             cookie_secret: {
@@ -808,6 +821,28 @@ impl Core {
     /// append), in order.
     pub fn take_client_logs(&mut self) -> Vec<(String, Vec<u8>)> {
         std::mem::take(&mut self.client_log_out)
+    }
+
+    /// A player's own position against its last: faster than JUMP_SPEED is counted, and logged at most once a minute.
+    fn check_jump(&mut self, id: u16, t: u32, pos: [f32; 3]) {
+        let now = self.now;
+        let Some(p) = self.players.get_mut(&id) else { return };
+        let last = p.last_own.replace((t, pos));
+        let Some((lt, lp)) = last else { return };
+        let dt = t.wrapping_sub(lt) as i32;
+        if dt <= 0 || now < p.jump_grace_until || p.dead {
+            return;
+        }
+        let d = ((pos[0] - lp[0]).powi(2) + (pos[1] - lp[1]).powi(2) + (pos[2] - lp[2]).powi(2)).sqrt();
+        let speed = d / (dt as f32 / 1000.0);
+        if speed > JUMP_SPEED && d > 50.0 {
+            self.jumps += 1;
+            if now.saturating_sub(p.jump_logged) >= 60_000 || p.jump_logged == 0 {
+                p.jump_logged = now;
+                let line = format!("{} (id {id}) jumped {d:.0} m in {dt} ms ({speed:.0} m/s): a script's teleport, or a cheat", p.name);
+                self.log.push(line);
+            }
+        }
     }
 
     /// vimp_record: rows to append to the players' recordings (file under records/, text).
@@ -1246,6 +1281,9 @@ impl Core {
                 if self.cfg.record && net == id {
                     self.record_pose(id, t, &pose);
                 }
+                if net == id {
+                    self.check_jump(id, t, pose.pos);
+                }
                 if first {
                     let name = self.players[&id].name.clone();
                     self.log.push(format!("{name} (id {id}) first pose {:.1} {:.1} {:.1}", pose.pos[0], pose.pos[1], pose.pos[2]));
@@ -1529,6 +1567,9 @@ impl Core {
                 pvp_told: None,
                 rec_file: None,
                 rec_last: 0,
+                last_own: None,
+                jump_grace_until: now + JUMP_GRACE_MS,
+                jump_logged: 0,
                 token: {
                     let mut m = self.cookie_secret.to_vec();
                     m.extend_from_slice(b"token");
@@ -2031,6 +2072,7 @@ impl Core {
         if !dead {
             if was {
                 p.last_hurt = None;  // alive again: an old hit kills no one
+                p.jump_grace_until = now + JUMP_GRACE_MS;  // a respawn moves the player anywhere
             }
             return;
         }

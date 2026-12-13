@@ -473,3 +473,25 @@ fn vimp_record_writes_each_players_path_for_the_bot_to_replay() {
     core.on_datagram(from(41, 1), &Msg::Move { net: id, seq: 1, t: 1, pose: Pose::default() }.encode(), 100);
     assert!(core.take_records().is_empty());
 }
+
+#[test]
+fn impossible_jumps_are_logged_not_refused() {
+    let mut core = Core::new(Config::default());
+    let id = welcomed(&mut core, from(50, 1), "Mal");
+    let mv = |core: &mut Core, seq: u32, now: u64, x: f32| {
+        core.on_datagram(from(50, 1), &Msg::Move { net: id, seq, t: now as u32, pose: pose_at(x) }.encode(), now);
+    };
+    // The first poses after joining (a spawn) do not count.
+    mv(&mut core, 1, 100, 0.0);
+    mv(&mut core, 2, 150, 5000.0);
+    assert_eq!(core.jumps, 0);
+    // Later: 2 km in 50 ms.
+    mv(&mut core, 3, 5000, 5000.0);
+    mv(&mut core, 4, 5050, 7000.0);
+    assert_eq!(core.jumps, 1);
+    assert!(core.log.iter().any(|l| l.contains("jumped 2000 m")), "{:?}", core.log);
+    assert!((core.player_pos(id).unwrap()[0] - 7000.0).abs() < 0.1, "not refused");
+    // Walking pace: nothing.
+    mv(&mut core, 5, 5100, 7000.07);
+    assert_eq!(core.jumps, 1);
+}

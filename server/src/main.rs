@@ -828,10 +828,10 @@ fn main() {
             ));
             // What was turned away since the server started (only once something was).
             let g = core.guard.stats;
-            if g.info_dropped + g.hello_dropped + g.password_locked + core.moves_dropped > 0 {
+            if g.info_dropped + g.hello_dropped + g.password_locked + core.moves_dropped + core.jumps > 0 {
                 log(&format!(
-                    "turned away so far: {} INFO and {} HELLO past their rate, {} HELLO while locked for wrong passwords, {} MOVE (too fast or nowhere)",
-                    g.info_dropped, g.hello_dropped, g.password_locked, core.moves_dropped
+                    "turned away so far: {} INFO and {} HELLO past their rate, {} HELLO while locked for wrong passwords, {} MOVE (too fast or nowhere); {} jump(s) over {} m/s logged",
+                    g.info_dropped, g.hello_dropped, g.password_locked, core.moves_dropped, core.jumps, vimp_server::JUMP_SPEED
                 ));
             }
             if !tick_us.is_empty() {
