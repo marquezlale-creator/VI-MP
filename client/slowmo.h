@@ -61,9 +61,12 @@ struct State {
         uint8_t* ctx;
         const uint8_t* cond;  // the game's own pointer at ctx + 0x28
         bool hold;            // ours is there instead
+        uint32_t hash;        // the context's metadata hash, for the log
+        bool wants;           // held, and the game's own byte says it would start now
     } conds[kMaxCinCtx] = {};
     uint32_t condCount = 0, condHeld = 0;
     bool cinLogged = false;
+    int cinWantsSaid = 0;  // "would start now" lines so far, at most 20
     bool cinBroken = false;
     bool allowIdleCam = false;
     std::string idleCamOwner;  // the resource that turned the idle camera on
@@ -150,7 +153,7 @@ bool guardedSyncCinematicContexts(bool allowIdle, bool restore) {
             }
             if (!cond) continue;
             const bool hold = !restore && hash != kVehicleCtxHash && !(hash == kIdleCtxHash && allowIdle);
-            now[n++] = {ctx, cond, hold};
+            now[n++] = {ctx, cond, hold, hash, hold && *cond != 0};
             held += hold;
         }
         for (uint32_t j = 0; j < n; ++j) g.conds[j] = now[j];
@@ -213,12 +216,34 @@ void step(Ped me, uint64_t now) {
         else say("cinematic contexts not patched (another build)");
     }
     if (g.cinMem == 1 && !g.cinBroken) {
+        // Which held contexts wanted to start last frame, to log each one once when it starts wanting to.
+        uint32_t wanted[kMaxCinCtx], wantedCount = 0;
+        for (uint32_t j = 0; j < g.condCount; ++j)
+            if (g.conds[j].wants) wanted[wantedCount++] = g.conds[j].hash;
         if (!guardedSyncCinematicContexts(g.allowIdleCam, false)) {
             g.cinBroken = true;
             say("cinematic contexts could not be updated; left alone from now on");
-        } else if (!g.cinLogged && g.condHeld > 0) {
-            g.cinLogged = true;
-            say("cinematic cameras: %u held off (idle camera %s)", g.condHeld, g.allowIdleCam ? "on" : "off");
+        } else {
+            if (!g.cinLogged && g.condHeld > 0) {
+                g.cinLogged = true;
+                std::string list;
+                char h[12];
+                for (uint32_t j = 0; j < g.condCount; ++j) {
+                    if (!g.conds[j].hold) continue;
+                    std::snprintf(h, sizeof h, "%s%08X", list.empty() ? "" : " ", g.conds[j].hash);
+                    list += h;
+                }
+                say("cinematic cameras: %u held off (idle camera %s): %s", g.condHeld, g.allowIdleCam ? "on" : "off", list.c_str());
+            }
+            for (uint32_t j = 0; j < g.condCount; ++j) {
+                if (!g.conds[j].wants) continue;
+                bool before = false;
+                for (uint32_t k = 0; k < wantedCount; ++k) before |= wanted[k] == g.conds[j].hash;
+                if (!before && g.cinWantsSaid < 20) {
+                    ++g.cinWantsSaid;
+                    say("cinematic camera %08X would start now: held off", g.conds[j].hash);
+                }
+            }
         }
     }
     if (!g.buttonsBroken) {
